@@ -154,4 +154,102 @@ struct ProviderGFNTests {
         #expect(parsed[0].title == "World of Warcraft")
         #expect(parsed[0].metadata["launchAppId"] == "100851511")
     }
+
+    @Test("GFNSessionTokens prefers idToken as serviceToken and detects idToken expiry")
+    func serviceTokenAndExpiry() throws {
+        func makeJWT(exp: Int) -> String {
+            let header = Data("{\"alg\":\"RS256\"}".utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+            let payload = Data("{\"sub\":\"u1\",\"exp\":\(exp)}".utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+            return "\(header).\(payload).sig"
+        }
+
+        let futureExp = Int(Date().timeIntervalSince1970) + 7200
+        let expiredExp = Int(Date().timeIntervalSince1970) - 120
+        let validIdToken = makeJWT(exp: futureExp)
+        let expiredIdToken = makeJWT(exp: expiredExp)
+
+        let active = GFNSessionTokens(
+            accessToken: "opaque-access-token",
+            refreshToken: "ref",
+            idToken: validIdToken,
+            expiresAt: Date().addingTimeInterval(3600),
+            clientToken: nil,
+            streamingBaseURL: GFNEndpoints.defaultStreamingURL,
+            displayName: "User",
+            membershipTier: "ULTIMATE",
+            userId: "u1"
+        )
+        #expect(active.serviceToken == validIdToken)
+        #expect(active.isServiceTokenNearExpiry == false)
+
+        let expiredIDSession = GFNSessionTokens(
+            accessToken: "opaque-access-token",
+            refreshToken: "ref",
+            idToken: expiredIdToken,
+            expiresAt: Date().addingTimeInterval(86400),
+            clientToken: nil,
+            streamingBaseURL: GFNEndpoints.defaultStreamingURL,
+            displayName: "User",
+            membershipTier: "ULTIMATE",
+            userId: "u1"
+        )
+        #expect(expiredIDSession.isServiceTokenNearExpiry == true)
+        #expect(expiredIDSession.isNearExpiry == true)
+
+        let noIDSession = GFNSessionTokens(
+            accessToken: "fallback-access",
+            refreshToken: nil,
+            idToken: nil,
+            expiresAt: Date().addingTimeInterval(3600),
+            clientToken: nil,
+            streamingBaseURL: GFNEndpoints.defaultStreamingURL,
+            displayName: "User",
+            membershipTier: "FREE",
+            userId: "u1"
+        )
+        #expect(noIDSession.serviceToken == "fallback-access")
+    }
+
+    @Test("GFN serverInfo requestStatus.serverId and GraphQL numeric ID + TV_BANNER + image optimization parse cleanly")
+    func serverInfoFallbackAndFlexibleCatalog() {
+        let serverInfoJSON = """
+        {
+          "requestStatus": { "serverId": "NP-SJC-02" },
+          "metaData": [
+            { "key": "gfn-regions", "value": "US West" },
+            { "key": "US West", "value": "https://us-west.cloudmatchbeta.nvidiagrid.net/" },
+            { "key": "local-region", "value": "US West" }
+          ]
+        }
+        """
+        let info = GFNCloudMatchClient.parseServerInfo(from: Data(serverInfoJSON.utf8))
+        #expect(info.vpcId == "NP-SJC-02")
+        #expect(info.regions.count == 1)
+
+        let numericResp = """
+        {
+          "data": {
+            "apps": {
+              "items": [
+                {
+                  "id": 990011,
+                  "title": "Warcraft III: Reforged",
+                  "images": { "TV_BANNER": "https://img.nvidiagrid.net/apps/wc3/banner.jpg" },
+                  "variants": [
+                    { "id": 554433, "appStore": "BLIZZARD", "gfn": { "status": "AVAILABLE" } }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """
+        let parsed = GFNGamesClient.parseGraphQLCatalog(from: Data(numericResp.utf8))
+        #expect(parsed.count == 1)
+        #expect(parsed[0].id == "990011")
+        #expect(parsed[0].metadata["launchAppId"] == "554433")
+        #expect(parsed[0].artworkURL?.absoluteString == "https://img.nvidiagrid.net/apps/wc3/banner.jpg;f=webp;w=360")
+    }
 }

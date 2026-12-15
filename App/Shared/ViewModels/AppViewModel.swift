@@ -294,6 +294,7 @@ public final class AppViewModel {
 
     public func refreshCatalog(for providerID: ProviderID) async {
         guard let provider = registry.provider(for: providerID) else { return }
+        lastErrorMessage = nil
         loadingProviders.insert(providerID)
         defer { loadingProviders.remove(providerID) }
         do {

@@ -68,6 +68,7 @@ public nonisolated struct GFNSessionTokens: Codable, Sendable {
     public var refreshToken: String?
     public var idToken: String?
     public var expiresAt: Date
+    public var idTokenExpiresAt: Date?
     public var clientToken: String?
     public var streamingBaseURL: String
     public var displayName: String
@@ -81,6 +82,7 @@ public nonisolated struct GFNSessionTokens: Codable, Sendable {
         refreshToken: String?,
         idToken: String?,
         expiresAt: Date,
+        idTokenExpiresAt: Date? = nil,
         clientToken: String?,
         streamingBaseURL: String,
         displayName: String,
@@ -93,6 +95,7 @@ public nonisolated struct GFNSessionTokens: Codable, Sendable {
         self.refreshToken = refreshToken
         self.idToken = idToken
         self.expiresAt = expiresAt
+        self.idTokenExpiresAt = idTokenExpiresAt ?? idToken.flatMap(Self.parseJWTExpiry)
         self.clientToken = clientToken
         self.streamingBaseURL = streamingBaseURL
         self.displayName = displayName
@@ -108,6 +111,7 @@ public nonisolated struct GFNSessionTokens: Codable, Sendable {
         refreshToken = try c.decodeIfPresent(String.self, forKey: .refreshToken)
         idToken = try c.decodeIfPresent(String.self, forKey: .idToken)
         expiresAt = try c.decode(Date.self, forKey: .expiresAt)
+        idTokenExpiresAt = try c.decodeIfPresent(Date.self, forKey: .idTokenExpiresAt)
         clientToken = try c.decodeIfPresent(String.self, forKey: .clientToken)
         streamingBaseURL = try c.decode(String.self, forKey: .streamingBaseURL)
         displayName = try c.decode(String.self, forKey: .displayName)
@@ -117,8 +121,46 @@ public nonisolated struct GFNSessionTokens: Codable, Sendable {
         idpID = try c.decodeIfPresent(String.self, forKey: .idpID)
     }
 
+    /// GFN GraphQL, CloudMatch, and MES APIs authenticate with `GFNJWT <id_token>`.
+    public var serviceToken: String {
+        if let idToken, !idToken.isEmpty {
+            return idToken
+        }
+        return accessToken
+    }
+
     public var isNearExpiry: Bool {
-        expiresAt.timeIntervalSinceNow < 600
+        isServiceTokenNearExpiry
+    }
+
+    public var isServiceTokenNearExpiry: Bool {
+        if expiresAt.timeIntervalSinceNow < 600 {
+            return true
+        }
+        if let idToken, !idToken.isEmpty,
+           let idExpiry = idTokenExpiresAt ?? Self.parseJWTExpiry(idToken),
+           idExpiry.timeIntervalSinceNow < 300
+        {
+            return true
+        }
+        return false
+    }
+
+    public static func parseJWTExpiry(_ jwt: String) -> Date? {
+        let parts = jwt.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var b64 = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        if let exp = json["exp"] as? TimeInterval {
+            return Date(timeIntervalSince1970: exp)
+        }
+        if let expNum = json["exp"] as? NSNumber {
+            return Date(timeIntervalSince1970: expNum.doubleValue)
+        }
+        return nil
     }
 }
 
@@ -413,49 +455,96 @@ public actor GFNAuthClient {
         throw ProviderError.sessionFailed("Login code expired.")
     }
 
-    public func ensureValidSession() async throws -> GFNSessionTokens {
+    private static func orderedUniqueClientIDs(preferred: String?) -> [String] {
+        var result: [String] = []
+        for candidate in [preferred, GFNEndpoints.clientID, GFNEndpoints.deviceFlowClientID, GFNEndpoints.steamDeckClientID] {
+            guard let cid = candidate, !cid.isEmpty, !result.contains(cid) else { continue }
+            result.append(cid)
+        }
+        return result
+    }
+
+    private func finalizedRefreshedSession(
+        _ refreshed: GFNSessionTokens,
+        rejecting rejectedToken: String?
+    ) -> GFNSessionTokens {
+        var updated = refreshed
+        if let rejectedToken, updated.idToken == rejectedToken {
+            updated.idToken = nil
+            updated.idTokenExpiresAt = nil
+        }
+        try? saveSession(updated)
+        return updated
+    }
+
+    public func ensureValidSession(
+        forceRefresh: Bool = false,
+        rejecting rejectedToken: String? = nil
+    ) async throws -> GFNSessionTokens {
         guard let current = loadSavedSession() else {
             throw ProviderError.notSignedIn("PC Cloud Stream")
         }
-        if !current.isNearExpiry {
+        let matchesRejected = rejectedToken != nil && current.serviceToken == rejectedToken
+        if !forceRefresh && !current.isServiceTokenNearExpiry && !matchesRejected {
             return current
         }
+
+        // 1. client_token exchange
         if let clientToken = current.clientToken, !clientToken.isEmpty, !current.userId.isEmpty,
            let refreshed = try? await refreshWithClientToken(clientToken, userId: current.userId, existing: current)
         {
-            try? saveSession(refreshed)
-            return refreshed
+            return finalizedRefreshedSession(refreshed, rejecting: rejectedToken)
         }
-        guard let refreshToken = current.refreshToken else {
-            return current
-        }
-        let orderedClients = Array(Set([current.authClientID, GFNEndpoints.steamDeckClientID, GFNEndpoints.deviceFlowClientID, GFNEndpoints.clientID].compactMap { $0 }))
-        for clientID in orderedClients {
-            var req = URLRequest(url: URL(string: GFNEndpoints.tokenEndpoint)!)
-            req.httpMethod = "POST"
-            req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
-            req.setValue(GFNEndpoints.nvFileOrigin, forHTTPHeaderField: "Origin")
-            req.setValue(GFNEndpoints.userAgent, forHTTPHeaderField: "User-Agent")
-            req.httpBody = formBody([
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refreshToken),
-                ("client_id", clientID),
-            ])
-            if let (data, resp) = try? await session.data(for: req),
-               (resp as? HTTPURLResponse)?.statusCode == 200,
-               let refreshed = try? await buildSessionTokens(fromTokenData: data, existing: current, authClientID: clientID)
-            {
-                try? saveSession(refreshed)
-                return refreshed
+
+        // 2. OAuth refresh_token grant in deterministic clientID order
+        if let refreshToken = current.refreshToken, !refreshToken.isEmpty {
+            for clientID in Self.orderedUniqueClientIDs(preferred: current.authClientID) {
+                var req = URLRequest(url: URL(string: GFNEndpoints.tokenEndpoint)!)
+                req.httpMethod = "POST"
+                req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+                req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+                req.setValue(GFNEndpoints.nvFileOrigin, forHTTPHeaderField: "Origin")
+                req.setValue(GFNEndpoints.userAgent, forHTTPHeaderField: "User-Agent")
+                req.httpBody = formBody([
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", refreshToken),
+                    ("client_id", clientID),
+                ])
+                if let (data, resp) = try? await session.data(for: req),
+                   (resp as? HTTPURLResponse)?.statusCode == 200,
+                   let refreshed = try? await buildSessionTokens(fromTokenData: data, existing: current, authClientID: clientID)
+                {
+                    return finalizedRefreshedSession(refreshed, rejecting: rejectedToken)
+                }
             }
         }
+
+        // 3. Fallback bootstrap via idToken -> /client_token
+        if let idToken = current.idToken, !idToken.isEmpty, !current.userId.isEmpty,
+           let bootstrappedClientToken = await fetchClientToken(accessToken: idToken),
+           let refreshed = try? await refreshWithClientToken(bootstrappedClientToken, userId: current.userId, existing: current)
+        {
+            return finalizedRefreshedSession(refreshed, rejecting: rejectedToken)
+        }
+
+        // 4. If the server explicitly rejected idToken and refresh could not mint a new one,
+        // fall back to accessToken when it differs from the rejected token.
+        if let rejectedToken, current.idToken == rejectedToken, current.accessToken != rejectedToken {
+            var fallback = current
+            fallback.idToken = nil
+            fallback.idTokenExpiresAt = nil
+            try? saveSession(fallback)
+            return fallback
+        }
+
         return current
     }
 
     public func fetchClientToken(accessToken: String) async -> String? {
         var req = URLRequest(url: URL(string: GFNEndpoints.clientTokenEndpoint)!)
         req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(GFNEndpoints.nvFileOrigin, forHTTPHeaderField: "Origin")
+        req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         req.setValue(GFNEndpoints.userAgent, forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await session.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
@@ -469,7 +558,7 @@ public actor GFNAuthClient {
         userId: String,
         existing: GFNSessionTokens? = nil
     ) async throws -> GFNSessionTokens {
-        let clientIDs = [existing?.authClientID, GFNEndpoints.clientID, GFNEndpoints.steamDeckClientID, GFNEndpoints.deviceFlowClientID].compactMap { $0 }
+        let clientIDs = Self.orderedUniqueClientIDs(preferred: existing?.authClientID)
         var lastError: Error = ProviderError.sessionFailed("client_token refresh failed.")
         for cid in clientIDs {
             var req = URLRequest(url: URL(string: GFNEndpoints.tokenEndpoint)!)
@@ -508,7 +597,10 @@ public actor GFNAuthClient {
             let client_token: String?
         }
         let decoded = try JSONDecoder().decode(TokenResponse.self, from: data)
-        let jwt = decoded.id_token ?? decoded.access_token
+        let resolvedIdToken = decoded.id_token ?? existing?.idToken
+        let resolvedIdTokenExpiry = resolvedIdToken.flatMap(GFNSessionTokens.parseJWTExpiry) ?? existing?.idTokenExpiresAt
+        let resolvedServiceToken = (resolvedIdToken?.isEmpty == false) ? resolvedIdToken! : decoded.access_token
+        let jwt = resolvedServiceToken
         let claims = parseJWTClaims(jwt)
         let targetIdp = idpID ?? claims.idpId ?? existing?.idpID ?? GFNEndpoints.defaultIdpID
 
@@ -525,13 +617,14 @@ public actor GFNAuthClient {
         let resolvedClientToken = decoded.client_token ?? awaitedClientToken ?? existing?.clientToken
         let userInfo = await userInfoTask
         let userId = userInfo.sub ?? claims.sub ?? existing?.userId ?? ""
-        let mesTier = await fetchMESTier(accessToken: decoded.access_token, userId: userId)
+        let mesTier = await fetchMESTier(serviceToken: resolvedServiceToken, userId: userId)
 
         return GFNSessionTokens(
             accessToken: decoded.access_token,
             refreshToken: decoded.refresh_token ?? existing?.refreshToken,
-            idToken: decoded.id_token ?? existing?.idToken,
+            idToken: resolvedIdToken,
             expiresAt: Date().addingTimeInterval(TimeInterval(decoded.expires_in ?? 86400)),
+            idTokenExpiresAt: resolvedIdTokenExpiry,
             clientToken: resolvedClientToken,
             streamingBaseURL: resolvedBase,
             displayName: userInfo.name ?? claims.name ?? existing?.displayName ?? "Cloud User",
@@ -558,15 +651,21 @@ public actor GFNAuthClient {
         return (sub, name)
     }
 
-    private func fetchMESTier(accessToken: String, userId: String) async -> String? {
+    private func fetchMESTier(serviceToken: String, userId: String) async -> String? {
         guard !userId.isEmpty,
               var comps = URLComponents(string: GFNEndpoints.mesSubscriptionsEndpoint)
         else { return nil }
         comps.queryItems = [URLQueryItem(name: "userId", value: userId)]
         guard let url = comps.url else { return nil }
         var req = URLRequest(url: url)
-        req.setValue("GFNJWT \(accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("GFNJWT \(serviceToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(GFNEndpoints.gfnClientID, forHTTPHeaderField: "nv-client-id")
+        req.setValue("NATIVE", forHTTPHeaderField: "nv-client-type")
+        req.setValue(GFNEndpoints.gfnClientVersion, forHTTPHeaderField: "nv-client-version")
+        req.setValue("NVIDIA-CLASSIC", forHTTPHeaderField: "nv-client-streamer")
+        req.setValue("WINDOWS", forHTTPHeaderField: "nv-device-os")
+        req.setValue("DESKTOP", forHTTPHeaderField: "nv-device-type")
         req.setValue(GFNEndpoints.userAgent, forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await session.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,

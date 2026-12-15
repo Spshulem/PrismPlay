@@ -33,6 +33,7 @@ public struct ProviderDetailView: View {
             baseView(provider)
                 .navigationTitle(provider.descriptor.displayName)
                 .task(id: providerID) {
+                    displayMode = Self.loadSavedMode(for: providerID)
                     if ProviderWebPortalConfig.url(for: providerID) == nil && displayMode == .webPortal {
                         displayMode = .nativeLibrary
                     }
@@ -43,61 +44,110 @@ public struct ProviderDetailView: View {
                         await model.refreshCatalog(for: providerID)
                     }
                 }
+                .onChange(of: displayMode) { _, newMode in
+                    Self.saveMode(newMode, for: providerID)
+                }
         } else {
             ContentUnavailableView("Provider Unavailable", systemImage: "exclamationmark.triangle")
         }
     }
 
+    private static func modeDefaultsKey(for providerID: ProviderID) -> String {
+        "prismplay.providerViewMode.\(providerID.rawValue)"
+    }
+
+    private static func loadSavedMode(for providerID: ProviderID) -> ProviderViewMode {
+        if let raw = UserDefaults.standard.string(forKey: modeDefaultsKey(for: providerID)),
+           let mode = ProviderViewMode(rawValue: raw)
+        {
+            if mode == .webPortal && ProviderWebPortalConfig.url(for: providerID) == nil {
+                return .nativeLibrary
+            }
+            return mode
+        }
+        return .nativeLibrary
+    }
+
+    private static func saveMode(_ mode: ProviderViewMode, for providerID: ProviderID) {
+        UserDefaults.standard.set(mode.rawValue, forKey: modeDefaultsKey(for: providerID))
+    }
+
     @ViewBuilder
     private func baseView(_ provider: any StreamingProvider) -> some View {
+        let supportsPortal = ProviderWebPortalConfig.url(for: providerID) != nil
         if displayMode == .webPortal, let portalURL = ProviderWebPortalConfig.url(for: providerID) {
             VStack(spacing: 0) {
-                VStack(spacing: 8) {
-                    modePicker
-                    if let gfn = provider as? GFNProvider, gfn.authState.isSignedIn, !gfn.availableServerZones.isEmpty {
-                        gfnOptionsStrip(gfn)
-                    }
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-
+                pinnedHeaderBar(provider, compact: true)
                 ProviderWebPortalView(model: model, providerID: providerID, portalURL: portalURL)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        displayMode = .nativeLibrary
+                    } label: {
+                        Label("Library", systemImage: "square.grid.2x2")
+                    }
+                }
+            }
         } else {
-            scrollableLibraryView(provider)
-                .searchable(
-                    text: Binding(
-                        get: { model.searchQueries[providerID] ?? "" },
-                        set: { model.searchQueries[providerID] = $0 }
-                    ),
-                    prompt: provider.descriptor.supportsConsoleTargets ? "Filter hosts or titles…" : "Search catalog…"
-                )
-                .onSubmit(of: .search) {
-                    Task { await model.refreshCatalog(for: providerID) }
-                }
-                .task(id: "\(providerID.rawValue)|\(model.searchQueries[providerID] ?? "")|\(displayMode.rawValue)") {
-                    guard displayMode == .nativeLibrary else { return }
-                    let hasHosts = (provider as? any HostManagementCapability)?.knownHosts.isEmpty == false
-                    guard provider.authState.isSignedIn || hasHosts else { return }
-                    try? await Task.sleep(for: .milliseconds(350))
-                    guard !Task.isCancelled else { return }
-                    await model.refreshCatalog(for: providerID)
-                }
-                .toolbar {
+            VStack(spacing: 0) {
+                pinnedHeaderBar(provider, compact: false)
+                scrollableLibraryView(provider)
+            }
+            .searchable(
+                text: Binding(
+                    get: { model.searchQueries[providerID] ?? "" },
+                    set: { model.searchQueries[providerID] = $0 }
+                ),
+                prompt: provider.descriptor.supportsConsoleTargets ? "Filter hosts or titles…" : "Search catalog…"
+            )
+            .onSubmit(of: .search) {
+                Task { await model.refreshCatalog(for: providerID) }
+            }
+            .task(id: "\(providerID.rawValue)|\(model.searchQueries[providerID] ?? "")|\(displayMode.rawValue)") {
+                guard displayMode == .nativeLibrary else { return }
+                let hasHosts = (provider as? any HostManagementCapability)?.knownHosts.isEmpty == false
+                guard provider.authState.isSignedIn || hasHosts else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                await model.refreshCatalog(for: providerID)
+            }
+            .toolbar {
+                if supportsPortal {
                     ToolbarItem(placement: .primaryAction) {
                         Button {
-                            Task { await model.refreshCatalog(for: providerID) }
+                            displayMode = .webPortal
                         } label: {
-                            if model.loadingProviders.contains(providerID) {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Label("Refresh", systemImage: "arrow.clockwise")
-                            }
+                            Label("Web Portal", systemImage: "globe")
                         }
                     }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await model.refreshCatalog(for: providerID) }
+                    } label: {
+                        if model.loadingProviders.contains(providerID) {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    @ViewBuilder
+    private func pinnedHeaderBar(_ provider: any StreamingProvider, compact: Bool) -> some View {
+        VStack(spacing: 8) {
+            modePicker
+            if compact, let gfn = provider as? GFNProvider, gfn.authState.isSignedIn, !gfn.availableServerZones.isEmpty {
+                gfnOptionsStrip(gfn)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
     }
 
     @ViewBuilder
@@ -107,7 +157,6 @@ public struct ProviderDetailView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                modePicker
                 headerCard(provider, hostManager: hostManager)
 
                 if let gfn = provider as? GFNProvider {

@@ -337,10 +337,25 @@ private final class PortalWebCoordinator: NSObject, WKNavigationDelegate, WKUIDe
         (function() {
           window.__prismNativeIntercept = \(initialIntercept ? "true" : "false");
           try {
-            if (!('standalone' in window.navigator)) {
-              Object.defineProperty(window.navigator, 'standalone', { get: function() { return true; } });
+            Object.defineProperty(window.navigator, 'standalone', {
+              get: function() { return true; },
+              configurable: true
+            });
+          } catch (e) {}
+          try {
+            if (window.Navigator && window.Navigator.prototype) {
+              Object.defineProperty(window.Navigator.prototype, 'standalone', {
+                get: function() { return true; },
+                configurable: true
+              });
             }
           } catch (e) {}
+
+          function fallbackTitle() {
+            var raw = (document.title || '').trim();
+            if (!raw) return '';
+            return raw.replace(/\\s*[|\\-]\\s*GeForce NOW.*$/i, '').trim();
+          }
 
           function extractSessionInfo(bodyText) {
             if (!bodyText || typeof bodyText !== 'string') return null;
@@ -348,7 +363,9 @@ private final class PortalWebCoordinator: NSObject, WKNavigationDelegate, WKUIDe
               var json = JSON.parse(bodyText);
               var data = json && (json.sessionRequestData || json);
               if (data && data.appId != null) {
-                return { appId: String(data.appId), title: data.internalTitle ? String(data.internalTitle) : '' };
+                var title = data.internalTitle ? String(data.internalTitle).trim() : '';
+                if (!title) { title = fallbackTitle(); }
+                return { appId: String(data.appId), title: title };
               }
             } catch (e) {}
             return null;

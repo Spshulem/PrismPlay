@@ -1,6 +1,17 @@
 import Foundation
 import PrismCore
 
+public nonisolated enum GFNHTTPAuthError: Error, LocalizedError, Sendable {
+    case unauthorized(detail: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .unauthorized(detail):
+            "NVIDIA authorization expired or rejected (HTTP 401): \(detail)"
+        }
+    }
+}
+
 public nonisolated func gfnStandardHeaders(
     token: String,
     clientId: String,
@@ -87,7 +98,7 @@ public actor GFNGamesClient {
         apps(vpcId: $vpcId, language: $locale, orderBy: $sortString, first: $fetchCount, after: $cursor, filters: $filters) {
             items {
                 id title
-                images { GAME_BOX_ART HERO_IMAGE }
+                images { GAME_BOX_ART TV_BANNER HERO_IMAGE }
                 variants { id appStore gfn { status library { status selected } } }
             }
         }
@@ -99,7 +110,7 @@ public actor GFNGamesClient {
         apps(vpcId: $vpcId, language: $locale, orderBy: $sortString, first: $fetchCount, after: $cursor, filters: $filters) {
             items {
                 id title
-                images { GAME_BOX_ART HERO_IMAGE }
+                images { GAME_BOX_ART TV_BANNER HERO_IMAGE }
                 variants { id appStore gfn { status } }
             }
         }
@@ -111,7 +122,7 @@ public actor GFNGamesClient {
         apps(vpcId: $vpcId, language: $locale, orderBy: $sortString, first: $fetchCount, after: $cursor, searchQuery: $searchString, filters: $filters) {
             items {
                 id title
-                images { GAME_BOX_ART HERO_IMAGE }
+                images { GAME_BOX_ART TV_BANNER HERO_IMAGE }
                 variants { id appStore gfn { status library { status selected } } }
             }
         }
@@ -123,7 +134,7 @@ public actor GFNGamesClient {
         apps(vpcId: $vpcId, language: $locale, orderBy: $sortString, first: $fetchCount, after: $cursor, searchQuery: $searchString, filters: $filters) {
             items {
                 id title
-                images { GAME_BOX_ART HERO_IMAGE }
+                images { GAME_BOX_ART TV_BANNER HERO_IMAGE }
                 variants { id appStore gfn { status } }
             }
         }
@@ -186,8 +197,14 @@ public actor GFNGamesClient {
         if let explicit = vpcId, !explicit.isEmpty {
             resolvedVpc = explicit
         } else {
-            let serverInfo = try? await GFNCloudMatchClient(session: session).fetchServerInfo(baseURL: streamingBaseURL, token: token)
-            resolvedVpc = serverInfo?.vpcId ?? "GFN-PC"
+            do {
+                let serverInfo = try await GFNCloudMatchClient(session: session).fetchServerInfo(baseURL: streamingBaseURL, token: token)
+                resolvedVpc = serverInfo.vpcId ?? "GFN-PC"
+            } catch let authError as GFNHTTPAuthError {
+                throw authError
+            } catch {
+                resolvedVpc = "GFN-PC"
+            }
         }
 
         var lastHTTPCode = 0
@@ -218,6 +235,9 @@ public actor GFNGamesClient {
                 lastBodySnippet = String(data: data, encoding: .utf8) ?? ""
             } else {
                 lastBodySnippet = String(data: data, encoding: .utf8) ?? ""
+                if code == 401 {
+                    throw GFNHTTPAuthError.unauthorized(detail: String(lastBodySnippet.prefix(140)))
+                }
                 if !trimmed.isEmpty {
                     throw ProviderError.networkError("Catalog search failed (HTTP \(code)): \(String(lastBodySnippet.prefix(140)))")
                 }
@@ -264,12 +284,37 @@ public actor GFNGamesClient {
     }
 
     public static func parseGraphQLCatalog(from data: Data) -> [CatalogItem] {
+        enum FlexibleID: Decodable {
+            case string(String)
+
+            var stringValue: String {
+                switch self {
+                case let .string(v): v
+                }
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.singleValueContainer()
+                if let s = try? c.decode(String.self) {
+                    self = .string(s)
+                } else if let n = try? c.decode(Int.self) {
+                    self = .string(String(n))
+                } else {
+                    throw DecodingError.typeMismatch(
+                        String.self,
+                        DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Expected String or Int ID")
+                    )
+                }
+            }
+        }
+
         struct GraphQLResp: Decodable {
             struct AppsData: Decodable {
                 struct Apps: Decodable {
                     struct Item: Decodable {
                         struct Images: Decodable {
                             let GAME_BOX_ART: String?
+                            let TV_BANNER: String?
                             let HERO_IMAGE: String?
                         }
                         struct Variant: Decodable {
@@ -281,11 +326,11 @@ public actor GFNGamesClient {
                                 let status: String?
                                 let library: LibraryInfo?
                             }
-                            let id: String?
+                            let id: FlexibleID?
                             let appStore: String?
                             let gfn: GFNInfo?
                         }
-                        let id: String?
+                        let id: FlexibleID?
                         let title: String?
                         let images: Images?
                         let variants: [Variant]?
@@ -300,20 +345,27 @@ public actor GFNGamesClient {
         let decoded = try? JSONDecoder().decode(GraphQLResp.self, from: data)
         let items = decoded?.data?.apps?.items ?? []
         return items.compactMap { entry in
-            guard let id = entry.id, let title = entry.title else { return nil }
+            guard let id = entry.id?.stringValue, !id.isEmpty, let title = entry.title else { return nil }
             let variants = entry.variants ?? []
             let primaryVariant = variants.first(where: { $0.gfn?.library?.selected == true })
                 ?? variants.first(where: { $0.gfn?.library?.status == "IN_LIBRARY" })
                 ?? variants.first
             let store = primaryVariant?.appStore
-            let launchAppId = primaryVariant?.id ?? id
-            let art = (entry.images?.GAME_BOX_ART ?? entry.images?.HERO_IMAGE).flatMap(URL.init(string:))
+            let launchAppId = primaryVariant?.id?.stringValue ?? id
+            let rawArt = entry.images?.GAME_BOX_ART ?? entry.images?.TV_BANNER ?? entry.images?.HERO_IMAGE
+            let optimizedArt: URL? = rawArt.flatMap { raw in
+                guard !raw.isEmpty else { return nil }
+                if raw.contains("img.nvidiagrid.net"), !raw.contains(";w=") {
+                    return URL(string: "\(raw);f=webp;w=360")
+                }
+                return URL(string: raw)
+            }
             return CatalogItem(
                 id: id,
                 providerID: .geforceNow,
                 title: title,
                 subtitle: store ?? "Cloud PC",
-                artworkURL: art,
+                artworkURL: optimizedArt,
                 storefront: store,
                 supportsHDR: true,
                 supports120Hz: true,
@@ -339,15 +391,20 @@ public actor GFNCloudMatchClient {
         req.timeoutInterval = 15
         for (k, v) in gfnStandardHeaders(
             token: token,
-            clientId: UUID().uuidString,
+            clientId: GFNEndpoints.gfnClientID,
             deviceId: GFNAuthClient.stableDeviceId(),
-            includeOrigin: false
+            includeOrigin: true
         ) {
             req.setValue(v, forHTTPHeaderField: k)
         }
         let (data, resp) = try await session.data(for: req)
-        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
-            throw ProviderError.networkError("serverInfo HTTP \((resp as? HTTPURLResponse)?.statusCode ?? -1)")
+        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        if statusCode == 401 {
+            let msg = String(data: data, encoding: .utf8) ?? "Unauthorized"
+            throw GFNHTTPAuthError.unauthorized(detail: String(msg.prefix(140)))
+        }
+        guard statusCode == 200 else {
+            throw ProviderError.networkError("serverInfo HTTP \(statusCode)")
         }
         return Self.parseServerInfo(from: data)
     }
@@ -356,7 +413,8 @@ public actor GFNCloudMatchClient {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return GFNServerInfo(regions: [], localRegionName: nil, vpcId: nil)
         }
-        let vpcId = root["vpcId"] as? String
+        let vpcId = (root["vpcId"] as? String)
+            ?? ((root["requestStatus"] as? [String: Any])?["serverId"] as? String)
         let meta = root["metaData"] as? [[String: Any]] ?? []
         var metaMap: [String: String] = [:]
         for item in meta {
@@ -501,6 +559,10 @@ public actor GFNCloudMatchClient {
 
         let (data, resp) = try await session.data(for: req)
         let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        if statusCode == 401 {
+            let msg = String(data: data, encoding: .utf8) ?? "Unauthorized"
+            throw GFNHTTPAuthError.unauthorized(detail: String(msg.prefix(140)))
+        }
         guard statusCode == 200 else {
             let msg = String(data: data, encoding: .utf8) ?? "HTTP \(statusCode)"
             throw ProviderError.sessionFailed("CloudMatch session creation failed: \(msg)")
@@ -515,8 +577,13 @@ public actor GFNCloudMatchClient {
             req.setValue(v, forHTTPHeaderField: k)
         }
         let (data, resp) = try await session.data(for: req)
-        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
-            throw ProviderError.sessionFailed("CloudMatch poll failed (HTTP \((resp as? HTTPURLResponse)?.statusCode ?? -1)).")
+        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        if statusCode == 401 {
+            let msg = String(data: data, encoding: .utf8) ?? "Unauthorized"
+            throw GFNHTTPAuthError.unauthorized(detail: String(msg.prefix(140)))
+        }
+        guard statusCode == 200 else {
+            throw ProviderError.sessionFailed("CloudMatch poll failed (HTTP \(statusCode)).")
         }
         return try parseAllocation(data: data, base: current.streamingBaseURL, clientID: current.clientID, deviceID: current.deviceID)
     }

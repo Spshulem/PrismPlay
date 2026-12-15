@@ -77,10 +77,25 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         }
     }
 
+    private func withServiceToken<T: Sendable>(
+        _ operation: (GFNSessionTokens) async throws -> T
+    ) async throws -> T {
+        let session = try await authClient.ensureValidSession()
+        do {
+            return try await operation(session)
+        } catch GFNHTTPAuthError.unauthorized {
+            let refreshed = try await authClient.ensureValidSession(
+                forceRefresh: true,
+                rejecting: session.serviceToken
+            )
+            return try await operation(refreshed)
+        }
+    }
+
     public func loadServerZonesIfSignedIn() async {
-        guard let session = try? await authClient.ensureValidSession(),
-              let info = try? await cloudMatch.fetchServerInfo(baseURL: session.streamingBaseURL, token: session.accessToken)
-        else { return }
+        guard let info = try? await withServiceToken({ session in
+            try await cloudMatch.fetchServerInfo(baseURL: session.streamingBaseURL, token: session.serviceToken)
+        }) else { return }
         await MainActor.run {
             availableServerZones = info.regions
             if selectedServerZone == nil, let local = info.localRegionName {
@@ -181,13 +196,18 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
     }
 
     public func fetchCatalog(query: String?) async throws -> [CatalogItem] {
-        let session = try await authClient.ensureValidSession()
-        let baseURL = await MainActor.run { selectedServerZone?.address } ?? session.streamingBaseURL
-        return try await gamesClient.fetchCatalog(
-            token: session.accessToken,
-            streamingBaseURL: baseURL,
-            query: query
-        )
+        do {
+            return try await withServiceToken { session in
+                let baseURL = await MainActor.run { selectedServerZone?.address } ?? session.streamingBaseURL
+                return try await gamesClient.fetchCatalog(
+                    token: session.serviceToken,
+                    streamingBaseURL: baseURL,
+                    query: query
+                )
+            }
+        } catch GFNHTTPAuthError.unauthorized {
+            throw ProviderError.sessionFailed("NVIDIA session expired or rejected (HTTP 401). Please Sign Out and sign back in to PC Cloud Stream.")
+        }
     }
 
     public func startSession(
@@ -202,19 +222,22 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         activeInputSource = inputSource
 
         await MainActor.run { sessionState = .authenticating }
-        let tokens = try await authClient.ensureValidSession()
-        activeToken = tokens.accessToken
-        let baseURL = await MainActor.run { selectedServerZone?.address } ?? tokens.streamingBaseURL
         let launchAppId = item.metadata["launchAppId"] ?? item.id
 
         await MainActor.run { sessionState = .allocating(status: "Requesting cloud rig…") }
-        var allocation = try await cloudMatch.createSession(
-            appId: launchAppId,
-            title: item.title,
-            token: tokens.accessToken,
-            streamingBaseURL: baseURL,
-            quality: quality
-        )
+        let (tokens, initialAllocation) = try await withServiceToken { session -> (GFNSessionTokens, GFNSessionAllocation) in
+            let baseURL = await MainActor.run { selectedServerZone?.address } ?? session.streamingBaseURL
+            let alloc = try await cloudMatch.createSession(
+                appId: launchAppId,
+                title: item.title,
+                token: session.serviceToken,
+                streamingBaseURL: baseURL,
+                quality: quality
+            )
+            return (session, alloc)
+        }
+        activeToken = tokens.serviceToken
+        var allocation = initialAllocation
         activeAllocation = allocation
 
         while allocation.status != 2 && allocation.status != 3 {
@@ -225,7 +248,10 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
                 await MainActor.run { sessionState = .allocating(status: "Preparing rig…") }
             }
             try await Task.sleep(for: .seconds(1.5))
-            allocation = try await cloudMatch.pollSession(allocation, token: tokens.accessToken)
+            allocation = try await withServiceToken { session in
+                activeToken = session.serviceToken
+                return try await cloudMatch.pollSession(allocation, token: session.serviceToken)
+            }
             activeAllocation = allocation
         }
 
