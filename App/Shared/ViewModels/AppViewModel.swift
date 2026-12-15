@@ -40,6 +40,7 @@ public final class AppViewModel {
     public var lastErrorMessage: String?
 
     public var activeDeviceCodePrompt: DeviceCodePromptInfo?
+    public var activeWebAuthRequest: PrismWebAuthRequest?
     public var activeHostManagementProviderID: ProviderID?
     private var deviceCodeTask: Task<Void, Never>?
 
@@ -108,13 +109,53 @@ public final class AppViewModel {
         guard let provider = registry.provider(for: providerID) else { return }
         lastErrorMessage = nil
         do {
-            try await provider.signInInteractive { url, callbackScheme in
-                try await Self.runWebAuthSession(url: url, callbackScheme: callbackScheme)
+            let title = provider.descriptor.displayName
+            try await provider.signInInteractive { [weak self] url, callbackScheme in
+                guard let self else { throw CancellationError() }
+                let lower = callbackScheme.lowercased()
+                if lower == "http" || lower == "localhost" {
+                    return try await self.runInAppWebAuthSheet(
+                        title: "Sign In to \(title)",
+                        url: url,
+                        callbackScheme: callbackScheme
+                    )
+                }
+                return try await Self.runWebAuthSession(url: url, callbackScheme: callbackScheme)
             }
             await refreshCatalog(for: providerID)
         } catch {
-            lastErrorMessage = error.localizedDescription
+            activeWebAuthRequest = nil
+            if !Self.isUserCancellation(error) {
+                lastErrorMessage = error.localizedDescription
+            }
         }
+    }
+
+    private func runInAppWebAuthSheet(
+        title: String,
+        url: URL,
+        callbackScheme: String
+    ) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            var settled = false
+            activeWebAuthRequest = PrismWebAuthRequest(
+                title: title,
+                url: url,
+                callbackScheme: callbackScheme
+            ) { [weak self] result in
+                guard !settled else { return }
+                settled = true
+                self?.activeWebAuthRequest = nil
+                continuation.resume(with: result)
+            }
+        }
+    }
+
+    private static func isUserCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let nsError = error as NSError
+        return nsError.domain == ASWebAuthenticationSessionError.errorDomain
+            && nsError.code == ASWebAuthenticationSessionError.canceledLogin.rawValue
     }
 
     public func startDeviceCodeSignIn(for providerID: ProviderID) async {

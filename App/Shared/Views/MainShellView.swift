@@ -37,6 +37,9 @@ public struct MainShellView: View {
                 onCancel: { model.cancelDeviceCodeSignIn() }
             )
         }
+        .sheet(item: $model.activeWebAuthRequest) { request in
+            PrismWebAuthSheet(request: request)
+        }
         .sheet(item: $model.activeHostManagementProviderID) { providerID in
             if let hostProvider = model.registry.provider(for: providerID) as? any HostManagementCapability {
                 HostPairingSheet(model: model, provider: hostProvider)

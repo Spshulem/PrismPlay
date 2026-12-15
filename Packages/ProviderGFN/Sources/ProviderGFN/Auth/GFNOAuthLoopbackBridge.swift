@@ -31,40 +31,19 @@ public final nonisolated class GFNOAuthLoopbackBridge: @unchecked Sendable {
         stop()
 
         for port in Self.allowlistedPorts {
-            let fd = socket(AF_INET, SOCK_STREAM, 0)
-            guard fd >= 0 else { continue }
-
-            var reuse: Int32 = 1
-            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &reuse, socklen_t(MemoryLayout<Int32>.size))
-
-            var addr = sockaddr_in()
-            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = UInt16(port).bigEndian
-            addr.sin_addr = in_addr(s_addr: in_addr_t(INADDR_LOOPBACK).bigEndian)
-
-            let bindResult = withUnsafePointer(to: &addr) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            if let fd = Self.bindDualStackSocket(port: port) ?? Self.bindIPv4Socket(port: port) {
+                stateLock.withLock { state in
+                    state.listenFD = fd
+                    state.isRunning = true
                 }
-            }
-            guard bindResult == 0, listen(fd, 8) == 0 else {
-                close(fd)
-                continue
-            }
 
-            stateLock.withLock { state in
-                state.listenFD = fd
-                state.isRunning = true
+                let capturedFD = fd
+                queue.async { [weak self] in
+                    self?.acceptLoop(listenFD: capturedFD, expectedState: expectedState)
+                }
+                loopbackLog.info("GFN OAuth loopback listening on http://localhost:\(port)")
+                return (port, "http://localhost:\(port)")
             }
-
-            let capturedFD = fd
-            queue.async { [weak self] in
-                self?.acceptLoop(listenFD: capturedFD, expectedState: expectedState)
-            }
-            loopbackLog.info("GFN OAuth loopback listening on http://localhost:\(port)")
-            return (port, "http://localhost:\(port)")
         }
 
         throw NSError(
@@ -187,5 +166,59 @@ public final nonisolated class GFNOAuthLoopbackBridge: @unchecked Sendable {
         headerBlock.withCString { ptr in
             _ = send(clientFD, ptr, strlen(ptr), 0)
         }
+    }
+
+    private static func bindDualStackSocket(port: Int) -> Int32? {
+        let fd = socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+
+        var reuse: Int32 = 1
+        var v6Only: Int32 = 0
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6Only, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in6()
+        addr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        addr.sin6_family = sa_family_t(AF_INET6)
+        addr.sin6_port = UInt16(port).bigEndian
+        addr.sin6_addr = in6addr_any
+
+        let bindResult = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+        guard bindResult == 0, listen(fd, 8) == 0 else {
+            close(fd)
+            return nil
+        }
+        return fd
+    }
+
+    private static func bindIPv4Socket(port: Int) -> Int32? {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+
+        var reuse: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = UInt16(port).bigEndian
+        addr.sin_addr = in_addr(s_addr: in_addr_t(INADDR_LOOPBACK).bigEndian)
+
+        let bindResult = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindResult == 0, listen(fd, 8) == 0 else {
+            close(fd)
+            return nil
+        }
+        return fd
     }
 }

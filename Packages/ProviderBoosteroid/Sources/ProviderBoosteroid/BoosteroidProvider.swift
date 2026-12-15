@@ -90,7 +90,12 @@ public final class BoosteroidProvider: NSObject, StreamingProvider, @unchecked S
             }
             try await completeDeviceCodeSignIn(prompt: prompt)
         } catch {
-            await MainActor.run { authState = .error(error.localizedDescription) }
+            let nsError = error as NSError
+            if error is CancellationError || (nsError.domain == "com.apple.AuthenticationServices.WebAuthenticationSession" && nsError.code == 1) {
+                await MainActor.run { authState = .signedOut }
+            } else {
+                await MainActor.run { authState = .error(error.localizedDescription) }
+            }
             throw error
         }
     }
@@ -109,7 +114,12 @@ public final class BoosteroidProvider: NSObject, StreamingProvider, @unchecked S
                 authState = .signedIn(accountName: loaded.accountName, tier: loaded.subscriptionTier)
             }
         } catch {
-            await MainActor.run { authState = .error(error.localizedDescription) }
+            let nsError = error as NSError
+            if error is CancellationError || (nsError.domain == "com.apple.AuthenticationServices.WebAuthenticationSession" && nsError.code == 1) {
+                await MainActor.run { authState = .signedOut }
+            } else {
+                await MainActor.run { authState = .error(error.localizedDescription) }
+            }
             throw error
         }
     }

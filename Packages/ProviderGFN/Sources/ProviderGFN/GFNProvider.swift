@@ -103,15 +103,12 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
     }
 
     public func signInInteractive(authenticate: @escaping InteractiveAuthCallback) async throws {
-        await MainActor.run { authState = .signingIn("Starting secure NVIDIA loopback sign-in…") }
+        await MainActor.run { authState = .signingIn("Opening NVIDIA sign-in…") }
         let selectedIdp = await MainActor.run { selectedLoginProvider.idpId }
         let pkce = GFNPKCEChallenge.generate()
-        let loopback = GFNOAuthLoopbackBridge()
+        let redirectURI = "http://localhost:2259"
 
         do {
-            let (_, redirectURI) = try loopback.start(expectedState: pkce.state)
-            defer { loopback.stop() }
-
             guard let url = await authClient.buildAuthorizeURL(
                 redirectURI: redirectURI,
                 pkce: pkce,
@@ -120,8 +117,11 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
                 throw ProviderError.sessionFailed("Unable to build NVIDIA OAuth authorize URL.")
             }
 
-            let callbackURL = try await authenticate(url, GFNOAuthLoopbackBridge.customScheme)
+            let callbackURL = try await authenticate(url, "http")
             let params = GFNOAuthLoopbackBridge.parseQuery(callbackURL.query ?? "")
+            if let returnedState = params["state"], !returnedState.isEmpty, returnedState != pkce.state {
+                throw ProviderError.sessionFailed("OAuth state mismatch on NVIDIA callback.")
+            }
             if let err = params["error"], !err.isEmpty {
                 let desc = params["error_description"] ?? err
                 throw ProviderError.sessionFailed(desc)
@@ -141,8 +141,12 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
             }
             await loadServerZonesIfSignedIn()
         } catch {
-            loopback.stop()
-            await MainActor.run { authState = .error(error.localizedDescription) }
+            let nsError = error as NSError
+            if error is CancellationError || (nsError.domain == "com.apple.AuthenticationServices.WebAuthenticationSession" && nsError.code == 1) {
+                await MainActor.run { authState = .signedOut }
+            } else {
+                await MainActor.run { authState = .error(error.localizedDescription) }
+            }
             throw error
         }
     }
