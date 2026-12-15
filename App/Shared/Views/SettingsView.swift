@@ -1,0 +1,58 @@
+import PrismCore
+import SwiftUI
+
+public struct SettingsView: View {
+    @Bindable var model: AppViewModel
+
+    public init(model: AppViewModel) {
+        self.model = model
+    }
+
+    public var body: some View {
+        Form {
+            Section("Connected Accounts") {
+                ForEach(model.registry.readyProviders, id: \.descriptor.id) { provider in
+                    HStack {
+                        Label(provider.descriptor.displayName, systemImage: provider.descriptor.sfSymbolName)
+                        Spacer()
+                        Text(provider.authState.statusLabel)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if provider.authState.isSignedIn {
+                            Button("Sign Out", role: .destructive) {
+                                Task { await model.signOut(for: provider.descriptor.id) }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+
+            Section("App Store & Trademark Notice") {
+                Text("PrismPlay is a free, independent, open-source cloud and remote game streaming client licensed under the MIT License. It is not affiliated with, endorsed by, or sponsored by NVIDIA, Microsoft, Sony, Amazon, or Boosteroid. Users authenticate exclusively with their own legitimate accounts.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Open Source Licenses (MIT / Apache-2.0 / BSD-3)") {
+                ScrollView {
+                    Text(loadNoticesText())
+                        .font(.caption.monospaced())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(minHeight: 260)
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Settings & Licenses")
+    }
+
+    private func loadNoticesText() -> String {
+        let notices = Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md")
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+        let license = Bundle.main.url(forResource: "LICENSE", withExtension: nil)
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+        return [license, notices].compactMap { $0 }.joined(separator: "\n\n---\n\n")
+    }
+}

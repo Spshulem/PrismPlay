@@ -1,0 +1,199 @@
+name: PrismPlay
+options:
+  bundleIdPrefix: org.prismplay
+  deploymentTarget:
+    macOS: "15.0"
+    iOS: "18.0"
+    visionOS: "2.2"
+  xcodeVersion: "16.0"
+  defaultConfig: Release
+
+packages:
+  LiveKitWebRTC:
+    url: https://github.com/livekit/webrtc-xcframework.git
+    exactVersion: 150.7871.10
+  PrismCore:
+    path: Packages/PrismCore
+  PrismMedia:
+    path: Packages/PrismMedia
+  ProviderGFN:
+    path: Packages/ProviderGFN
+  ProviderXbox:
+    path: Packages/ProviderXbox
+  ProviderStubs:
+    path: Packages/ProviderStubs
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+
+schemes:
+  PrismPlayMac:
+    build:
+      targets:
+        PrismPlayMac: all
+    run:
+      config: Debug
+
+  PrismPlayiOS:
+    build:
+      targets:
+        PrismPlayiOS: all
+    run:
+      config: Debug
+
+  PrismPlayVision:
+    build:
+      targets:
+        PrismPlayVision: all
+    run:
+      config: Debug
+
+targets:
+  PrismPlayMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: App/Shared
+      - path: App/Mac
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      - path: LICENSE
+        buildPhase: resources
+    info:
+      path: App/Resources/Mac/Info.plist
+      properties:
+        CFBundleDisplayName: PrismPlay
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSApplicationCategoryType: public.app-category.games
+        NSBluetoothAlwaysUsageDescription: PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.
+        NSLocalNetworkUsageDescription: PrismPlay discovers local consoles and game streaming hosts on your home network.
+        NSMicrophoneUsageDescription: PrismPlay optionally routes your microphone to supported cloud gaming voice channels.
+        GCSupportedGameControllers:
+          - ProfileName: ExtendedGamepad
+          - ProfileName: MicroGamepad
+          - ProfileName: DirectionalGamepad
+        CFBundleURLTypes:
+          - CFBundleURLSchemes:
+              - prismplay
+    entitlements:
+      path: App/Resources/Mac/PrismPlayMac.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.network.server: true
+        com.apple.security.device.bluetooth: true
+        com.apple.security.device.usb: true
+        com.apple.security.device.audio-input: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.prismplay.mac
+        PRODUCT_NAME: PrismPlay
+        ENABLE_HARDENED_RUNTIME: YES
+    dependencies:
+      - package: PrismCore
+      - package: PrismMedia
+      - package: ProviderGFN
+      - package: ProviderXbox
+      - package: ProviderStubs
+
+  PrismPlayiOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: App/Shared
+      - path: App/iOS
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      - path: LICENSE
+        buildPhase: resources
+    info:
+      path: App/Resources/iOS/Info.plist
+      properties:
+        CFBundleDisplayName: PrismPlay
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        CADisableMinimumFrameDurationOnPhone: true
+        UILaunchScreen:
+          UIColorName: ""
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIRequiresFullScreen: false
+        GCSupportsControllerUserInteraction: true
+        GCSupportedGameControllers:
+          - ProfileName: ExtendedGamepad
+          - ProfileName: MicroGamepad
+          - ProfileName: DirectionalGamepad
+        NSBluetoothAlwaysUsageDescription: PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.
+        NSLocalNetworkUsageDescription: PrismPlay discovers local consoles and game streaming hosts on your home network.
+        NSMicrophoneUsageDescription: PrismPlay optionally routes your microphone to supported cloud gaming voice channels.
+        CFBundleURLTypes:
+          - CFBundleURLSchemes:
+              - prismplay
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.prismplay.ios
+        PRODUCT_NAME: PrismPlay
+        TARGETED_DEVICE_FAMILY: "1,2"
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+    dependencies:
+      - package: PrismCore
+      - package: PrismMedia
+      - package: ProviderGFN
+      - package: ProviderXbox
+      - package: ProviderStubs
+
+  PrismPlayVision:
+    type: application
+    platform: visionOS
+    deploymentTarget: "2.2"
+    sources:
+      - path: App/Shared
+      - path: App/Vision
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      - path: LICENSE
+        buildPhase: resources
+    info:
+      path: App/Resources/Vision/Info.plist
+      properties:
+        CFBundleDisplayName: PrismPlay
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations: {}
+        GCSupportedGameControllers:
+          - ProfileName: ExtendedGamepad
+          - ProfileName: MicroGamepad
+          - ProfileName: DirectionalGamepad
+        NSBluetoothAlwaysUsageDescription: PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.
+        NSLocalNetworkUsageDescription: PrismPlay discovers local consoles and game streaming hosts on your home network.
+        NSMicrophoneUsageDescription: PrismPlay optionally routes your microphone to supported cloud gaming voice channels.
+        CFBundleURLTypes:
+          - CFBundleURLSchemes:
+              - prismplay
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.prismplay.vision
+        PRODUCT_NAME: PrismPlay
+        "EXCLUDED_ARCHS[sdk=xrsimulator*]": x86_64
+    dependencies:
+      - package: PrismCore
+      - package: PrismMedia
+      - package: ProviderGFN
+      - package: ProviderXbox
+      - package: ProviderStubs

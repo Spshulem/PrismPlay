@@ -1,0 +1,150 @@
+#include <metal_stdlib>
+using namespace metal;
+
+struct PrismVertexOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+struct PrismYUVUniforms {
+    float3x3 matrix;
+    float3 offset;
+    int transferMode; // 0 = SDR sRGB/709, 1 = HDR10 PQ (BT.2020), 2 = HLG (BT.2020)
+    float edrHeadroom;
+};
+
+struct PrismSelfTestUniforms {
+    float time;
+    float edrHeadroom;
+    float aspect;
+    float pad;
+};
+
+vertex PrismVertexOut prismVertex(uint vid [[vertex_id]]) {
+    float2 positions[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+    PrismVertexOut out;
+    out.position = float4(positions[vid], 0.0, 1.0);
+    out.uv = float2((positions[vid].x + 1.0) * 0.5, 1.0 - (positions[vid].y + 1.0) * 0.5);
+    return out;
+}
+
+static inline float3 pqToLinear(float3 pq) {
+    const float m1 = 0.1593017578125;
+    const float m2 = 78.84375;
+    const float c1 = 0.8359375;
+    const float c2 = 18.8515625;
+    const float c3 = 18.6875;
+    float3 p = pow(clamp(pq, 0.0, 1.0), float3(1.0 / m2));
+    float3 num = max(p - c1, 0.0);
+    float3 den = max(c2 - c3 * p, 1e-6);
+    float3 nitsNorm = pow(num / den, float3(1.0 / m1));
+    // Map 10,000 nits normalized so 203 nits reference diffuse white = 1.0 linear.
+    return nitsNorm * (10000.0 / 203.0);
+}
+
+static inline float3 hlgToLinear(float3 hlg) {
+    const float a = 0.17883277;
+    const float b = 0.28466892;
+    const float c = 0.55991073;
+    float3 linear;
+    for (int i = 0; i < 3; ++i) {
+        float v = clamp(hlg[i], 0.0, 1.0);
+        linear[i] = (v <= 0.5) ? ((v * v) / 3.0) : ((exp((v - c) / a) + b) / 12.0);
+    }
+    return linear * 4.0;
+}
+
+static inline float3 bt709ToLinear(float3 srgb) {
+    float3 v = clamp(srgb, 0.0, 1.0);
+    return select(pow((v + 0.055) / 1.055, float3(2.4)), v / 12.92, v <= 0.04045);
+}
+
+static inline float3 bt2020ToDisplayP3(float3 c) {
+    const float3x3 m = float3x3(
+        float3( 1.343578, -0.282179, -0.061399),
+        float3(-0.065297,  1.075788, -0.010490),
+        float3( 0.002821, -0.019598,  1.016776)
+    );
+    return m * c;
+}
+
+static inline float3 bt709ToDisplayP3(float3 c) {
+    const float3x3 m = float3x3(
+        float3(0.822462, 0.177538, 0.000000),
+        float3(0.033194, 0.966806, 0.000000),
+        float3(0.017083, 0.072397, 0.910520)
+    );
+    return m * c;
+}
+
+fragment float4 prismYUVFragment(
+    PrismVertexOut in [[stage_in]],
+    texture2d<float> luma [[texture(0)]],
+    texture2d<float> chroma [[texture(1)]],
+    constant PrismYUVUniforms &u [[buffer(0)]]
+) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float y = luma.sample(s, in.uv).r;
+    float2 cbcr = chroma.sample(s, in.uv).rg;
+    float3 rgbPrime = u.matrix * (float3(y, cbcr) - u.offset);
+
+    float3 linearP3;
+    if (u.transferMode == 1) {
+        float3 linear2020 = pqToLinear(rgbPrime);
+        linearP3 = bt2020ToDisplayP3(linear2020);
+        float maxVal = max(u.edrHeadroom, 1.0);
+        linearP3 = clamp(linearP3, 0.0, maxVal);
+    } else if (u.transferMode == 2) {
+        float3 linear2020 = hlgToLinear(rgbPrime);
+        linearP3 = bt2020ToDisplayP3(linear2020);
+        float maxVal = max(u.edrHeadroom, 1.0);
+        linearP3 = clamp(linearP3, 0.0, maxVal);
+    } else {
+        linearP3 = bt709ToDisplayP3(bt709ToLinear(rgbPrime));
+    }
+    return float4(max(linearP3, 0.0), 1.0);
+}
+
+fragment float4 prismRGBFragment(
+    PrismVertexOut in [[stage_in]],
+    texture2d<float> source [[texture(0)]]
+) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float4 c = source.sample(s, in.uv);
+    return float4(max(c.rgb, 0.0), 1.0);
+}
+
+fragment float4 prismSelfTestFragment(
+    PrismVertexOut in [[stage_in]],
+    constant PrismSelfTestUniforms &u [[buffer(0)]]
+) {
+    float2 uv = in.uv;
+    // Deep studio backdrop
+    float3 color = float3(0.015, 0.018, 0.028);
+
+    // Subtle 120Hz motion sweep bars across the top band to visually reveal frame pacing
+    if (uv.y < 0.28) {
+        float phase = fract(uv.x - u.time * 0.45);
+        float bar = smoothstep(0.0, 0.015, phase) * (1.0 - smoothstep(0.05, 0.065, phase));
+        float fineGrid = 0.06 * step(0.92, fract(uv.x * 60.0));
+        color += float3(0.15, 0.72, 1.0) * bar * max(u.edrHeadroom * 0.85, 1.0) + fineGrid;
+    }
+
+    // 10-bit smooth gradient band (middle) to verify zero banding
+    if (uv.y >= 0.32 && uv.y < 0.58) {
+        float t = uv.x;
+        float3 ramp = mix(float3(0.02, 0.04, 0.14), float3(0.1, 0.85, 0.95), t);
+        color = pow(ramp, float3(2.2));
+    }
+
+    // Extended Dynamic Range HDR peak luminance swatches (bottom band)
+    if (uv.y >= 0.64 && uv.y < 0.90) {
+        float seg = floor(uv.x * 5.0);
+        float boost = mix(0.4, max(u.edrHeadroom, 1.0), seg / 4.0);
+        float3 swatch = (seg == 4.0) ? float3(1.0, 0.96, 0.88) : float3(0.25, 0.78, 1.0);
+        float pulse = 0.85 + 0.15 * sin(u.time * 4.0 + seg);
+        color = swatch * boost * pulse;
+    }
+
+    return float4(max(color, 0.0), 1.0);
+}

@@ -1,0 +1,402 @@
+import Foundation
+@preconcurrency import LiveKitWebRTC
+import Observation
+import os.log
+import PrismCore
+import PrismMedia
+
+private nonisolated let gfnLog = Logger(subsystem: "org.prismplay", category: "GFNProvider")
+
+@Observable
+public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable {
+    public let descriptor = ProviderDescriptor(
+        id: .geforceNow,
+        displayName: "PC Cloud Stream",
+        shortTag: "5K · 120Hz · HDR10",
+        subtitle: "GeForce NOW-compatible WebRTC + VideoToolbox Main10/AV1",
+        sfSymbolName: "bolt.horizontal.icloud",
+        accentHex: 0x76B900,
+        maturity: .ready,
+        supportsWebOAuth: true,
+        supportsDeviceCodeAuth: true,
+        supportsCatalog: true,
+        supportsConsoleTargets: false,
+        supportsHDR10Bit: true,
+        supports120Hz: true,
+        maxResolutionLabel: "5K 120Hz HDR"
+    )
+
+    @MainActor public private(set) var authState: ProviderAuthState = .signedOut
+    @MainActor public private(set) var sessionState: StreamSessionState = .idle
+    @MainActor public private(set) var latestMetrics = StreamMetrics()
+
+    private let authClient = GFNAuthClient()
+    private let gamesClient = GFNGamesClient()
+    private let cloudMatch = GFNCloudMatchClient()
+
+    private var activeAllocation: GFNSessionAllocation?
+    private var activeToken: String?
+    private var signaling: GFNSignalingClient?
+    private var peerConnection: LKRTCPeerConnection?
+    private var inputChannel: LKRTCDataChannel?
+    private var videoAdapter: PrismRTCVideoRendererAdapter?
+    private var videoTrack: LKRTCVideoTrack?
+    private var inputTokenIDs: (UUID?, UUID?, UUID?) = (nil, nil, nil)
+    private weak var activeInputSource: (any InputEventSource)?
+    private weak var activeVideoSink: (any VideoFrameSink)?
+    private var qualityConfig = StreamQualityConfig()
+    private var heartbeatTask: Task<Void, Never>?
+
+    private static let peerConnectionFactory: LKRTCPeerConnectionFactory = {
+        LKRTCInitializeSSL()
+        return LKRTCPeerConnectionFactory(
+            encoderFactory: LKRTCDefaultVideoEncoderFactory(),
+            decoderFactory: PrismVideoDecoderFactory()
+        )
+    }()
+
+    public override init() {
+        super.init()
+    }
+
+    public func restoreSession() async {
+        if let saved = await authClient.loadSavedSession() {
+            await MainActor.run {
+                self.authState = .signedIn(accountName: saved.displayName, tier: saved.membershipTier)
+            }
+        }
+    }
+
+    public func signInInteractive(authenticate: @escaping InteractiveAuthCallback) async throws {
+        await MainActor.run { authState = .signingIn("Opening web sign-in…") }
+        let pkce = GFNPKCEChallenge.generate()
+        let redirectURI = "http://localhost:8989/callback"
+        guard let url = await authClient.buildAuthorizeURL(redirectURI: redirectURI, pkce: pkce) else {
+            throw ProviderError.sessionFailed("Unable to build OAuth URL.")
+        }
+        do {
+            let callbackURL = try await authenticate(url, "http")
+            guard let comps = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
+                  let code = comps.queryItems?.first(where: { $0.name == "code" })?.value
+            else {
+                throw ProviderError.sessionFailed("Authorization code missing from callback.")
+            }
+            let tokens = try await authClient.exchangeCode(code, verifier: pkce.verifier, redirectURI: redirectURI)
+            try await authClient.saveSession(tokens)
+            await MainActor.run {
+                authState = .signedIn(accountName: tokens.displayName, tier: tokens.membershipTier)
+            }
+        } catch {
+            await MainActor.run { authState = .error(error.localizedDescription) }
+            throw error
+        }
+    }
+
+    public func startDeviceCodeSignIn() async throws -> DeviceCodePromptInfo {
+        await MainActor.run { authState = .signingIn("Requesting login code…") }
+        return try await authClient.startDeviceAuthorization()
+    }
+
+    public func completeDeviceCodeSignIn(prompt: DeviceCodePromptInfo) async throws {
+        do {
+            let tokens = try await authClient.pollDeviceAuthorization(promptID: prompt.id)
+            await MainActor.run {
+                authState = .signedIn(accountName: tokens.displayName, tier: tokens.membershipTier)
+            }
+        } catch {
+            await MainActor.run { authState = .error(error.localizedDescription) }
+            throw error
+        }
+    }
+
+    public func signOut() async {
+        await stopSession()
+        await authClient.clearSession()
+        await MainActor.run {
+            authState = .signedOut
+        }
+    }
+
+    public func fetchCatalog(query: String?) async throws -> [CatalogItem] {
+        let session = try await authClient.ensureValidSession()
+        return try await gamesClient.fetchCatalog(token: session.accessToken, query: query)
+    }
+
+    public func startSession(
+        item: CatalogItem,
+        quality: StreamQualityConfig,
+        videoSink: any VideoFrameSink,
+        inputSource: any InputEventSource
+    ) async throws {
+        await stopSession()
+        qualityConfig = quality
+        activeVideoSink = videoSink
+        activeInputSource = inputSource
+
+        await MainActor.run { sessionState = .authenticating }
+        let tokens = try await authClient.ensureValidSession()
+        activeToken = tokens.accessToken
+
+        await MainActor.run { sessionState = .allocating(status: "Requesting cloud rig…") }
+        var allocation = try await cloudMatch.createSession(
+            appId: item.id,
+            title: item.title,
+            token: tokens.accessToken,
+            streamingBaseURL: tokens.streamingBaseURL,
+            quality: quality
+        )
+        activeAllocation = allocation
+
+        while allocation.status != 2 && allocation.status != 3 {
+            try Task.checkCancellation()
+            if let q = allocation.queuePosition, q > 0 {
+                await MainActor.run { sessionState = .queued(position: q, etaSeconds: nil) }
+            } else {
+                await MainActor.run { sessionState = .allocating(status: "Preparing rig…") }
+            }
+            try await Task.sleep(for: .seconds(1.5))
+            allocation = try await cloudMatch.pollSession(allocation, token: tokens.accessToken)
+            activeAllocation = allocation
+        }
+
+        guard !allocation.signalingURL.isEmpty else {
+            throw ProviderError.sessionFailed("CloudMatch did not return a signaling endpoint.")
+        }
+
+        await MainActor.run { sessionState = .connecting }
+        await MainActor.run {
+            StreamAudioCoordinator.shared.configureForStreaming(enableMicrophone: quality.enableMicrophone)
+        }
+
+        let sig = GFNSignalingClient(
+            signalingURL: allocation.signalingURL,
+            sessionId: allocation.sessionId,
+            resolution: quality.resolution.wireResolutionString
+        )
+        sig.onEvent = { [weak self] event in
+            self?.handleSignalingEvent(event)
+        }
+        signaling = sig
+        try await sig.connect()
+    }
+
+    public func stopSession() async {
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        if let src = activeInputSource {
+            if let id = inputTokenIDs.0 { src.removeGamepadHandler(id) }
+            if let id = inputTokenIDs.1 { src.removeMouseHandler(id) }
+            if let id = inputTokenIDs.2 { src.removeKeyboardHandler(id) }
+        }
+        inputTokenIDs = (nil, nil, nil)
+        signaling?.disconnect()
+        signaling = nil
+        if let adapter = videoAdapter {
+            videoTrack?.remove(adapter)
+        }
+        videoTrack = nil
+        videoAdapter = nil
+        peerConnection?.close()
+        peerConnection = nil
+        inputChannel = nil
+
+        if let allocation = activeAllocation, let token = activeToken {
+            await cloudMatch.stopSession(allocation, token: token)
+        }
+        activeAllocation = nil
+        activeToken = nil
+        activeVideoSink?.resetVideoSurface()
+        await MainActor.run {
+            StreamAudioCoordinator.shared.deactivate()
+            sessionState = .ended
+        }
+    }
+
+    private func handleSignalingEvent(_ event: GFNSignalingEvent) {
+        switch event {
+        case .connected:
+            break
+        case let .offer(sdp, _):
+            Task { await negotiateWebRTC(offerSDP: sdp) }
+        case let .remoteICE(candidate, mid, mline):
+            let ice = LKRTCIceCandidate(sdp: candidate, sdpMLineIndex: Int32(mline ?? 0), sdpMid: mid)
+            peerConnection?.add(ice) { _ in }
+        case let .disconnected(reason):
+            Task { @MainActor in
+                if case .streaming = sessionState {
+                    sessionState = .failed(reason)
+                }
+            }
+        }
+    }
+
+    private func negotiateWebRTC(offerSDP: String) async {
+        guard let allocation = activeAllocation else { return }
+        let rtcConfig = LKRTCConfiguration()
+        rtcConfig.sdpSemantics = .unifiedPlan
+        rtcConfig.bundlePolicy = .maxBundle
+        rtcConfig.rtcpMuxPolicy = .require
+        rtcConfig.continualGatheringPolicy = .gatherContinually
+        rtcConfig.audioJitterBufferFastAccelerate = true
+        rtcConfig.iceServers = allocation.iceServers.map {
+            LKRTCIceServer(urlStrings: $0.urls, username: $0.username, credential: $0.credential)
+        }
+
+        let constraints = LKRTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        guard let pc = Self.peerConnectionFactory.peerConnection(with: rtcConfig, constraints: constraints, delegate: self) else {
+            await MainActor.run { sessionState = .failed("Failed to initialize WebRTC peer connection.") }
+            return
+        }
+        peerConnection = pc
+
+        let dcConfig = LKRTCDataChannelConfiguration()
+        dcConfig.isOrdered = true
+        if let dc = pc.dataChannel(forLabel: "input_channel_v1", configuration: dcConfig) {
+            inputChannel = dc
+            dc.delegate = self
+        }
+
+        let normalizedOffer = GFNSDPMunger.rewriteH265Safety(offerSDP)
+        let remoteDesc = LKRTCSessionDescription(type: .offer, sdp: normalizedOffer)
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                pc.setRemoteDescription(remoteDesc) { err in
+                    if let err { cont.resume(throwing: err) } else { cont.resume() }
+                }
+            }
+            let answerConstraints = LKRTCMediaConstraints(
+                mandatoryConstraints: ["OfferToReceiveVideo": "true", "OfferToReceiveAudio": "true"],
+                optionalConstraints: nil
+            )
+            let answer: LKRTCSessionDescription = try await withCheckedThrowingContinuation { cont in
+                pc.answer(for: answerConstraints) { sdp, err in
+                    if let err { cont.resume(throwing: err) }
+                    else if let sdp { cont.resume(returning: sdp) }
+                    else { cont.resume(throwing: ProviderError.sessionFailed("No SDP answer generated.")) }
+                }
+            }
+
+            let codecFiltered = GFNSDPMunger.preferCodec(
+                answer.sdp,
+                codec: qualityConfig.codec,
+                preferTenBit: qualityConfig.colorMode.bitDepth >= 10
+            )
+            let safeSDP = GFNSDPMunger.rewriteH265Safety(
+                GFNSDPMunger.injectBandwidth(codecFiltered, videoKbps: qualityConfig.maxBitrateKbps)
+            )
+            let localDesc = LKRTCSessionDescription(type: .answer, sdp: safeSDP)
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                pc.setLocalDescription(localDesc) { err in
+                    if let err { cont.resume(throwing: err) } else { cont.resume() }
+                }
+            }
+
+            let lines = safeSDP.components(separatedBy: CharacterSet.newlines)
+            let ufrag = lines.first { $0.hasPrefix("a=ice-ufrag:") }?.replacingOccurrences(of: "a=ice-ufrag:", with: "") ?? ""
+            let pwd = lines.first { $0.hasPrefix("a=ice-pwd:") }?.replacingOccurrences(of: "a=ice-pwd:", with: "") ?? ""
+            let fp = lines.first { $0.hasPrefix("a=fingerprint:sha-256 ") }?.replacingOccurrences(of: "a=fingerprint:sha-256 ", with: "") ?? ""
+            let nvst = GFNSDPMunger.buildNvstSdp(
+                quality: qualityConfig,
+                iceUfrag: ufrag.trimmingCharacters(in: .whitespaces),
+                icePwd: pwd.trimmingCharacters(in: .whitespaces),
+                dtlsFingerprint: fp.trimmingCharacters(in: .whitespaces)
+            )
+            signaling?.sendAnswer(sdp: safeSDP, nvstSdp: nvst)
+
+            if !allocation.serverIP.isEmpty, let port = allocation.mediaPort ?? Optional(47998) {
+                let cand = LKRTCIceCandidate(
+                    sdp: "candidate:1 1 UDP 2130706431 \(allocation.serverIP) \(port) typ host",
+                    sdpMLineIndex: 0,
+                    sdpMid: "0"
+                )
+                try? await pc.add(cand)
+            }
+        } catch {
+            await MainActor.run { sessionState = .failed(error.localizedDescription) }
+        }
+    }
+
+    private func attachInputBridge() {
+        guard let inputSource = activeInputSource else { return }
+        if let dc = inputChannel, dc.readyState == .open {
+            _ = dc.sendData(LKRTCDataBuffer(data: GFNInputCodec.encodeHapticsEnabled(qualityConfig.enableHaptics), isBinary: true))
+        }
+        let gId = inputSource.addGamepadHandler { [weak self] state in
+            guard let dc = self?.inputChannel, dc.readyState == .open else { return }
+            _ = dc.sendData(LKRTCDataBuffer(data: GFNInputCodec.encodeGamepad(state), isBinary: true))
+        }
+        let mId = inputSource.addMouseHandler { [weak self] ev in
+            guard let dc = self?.inputChannel, dc.readyState == .open else { return }
+            _ = dc.sendData(LKRTCDataBuffer(data: GFNInputCodec.encodeMouseEvent(ev), isBinary: true))
+        }
+        let kId = inputSource.addKeyboardHandler { [weak self] ev in
+            guard let dc = self?.inputChannel, dc.readyState == .open else { return }
+            _ = dc.sendData(LKRTCDataBuffer(data: GFNInputCodec.encodeKeyboardEvent(ev), isBinary: true))
+        }
+        inputTokenIDs = (gId, mId, kId)
+
+        heartbeatTask?.cancel()
+        heartbeatTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let dc = self?.inputChannel, dc.readyState == .open else { continue }
+                _ = dc.sendData(LKRTCDataBuffer(data: GFNInputCodec.encodeHeartbeat(), isBinary: true))
+            }
+        }
+    }
+}
+
+extension GFNProvider: LKRTCPeerConnectionDelegate, LKRTCDataChannelDelegate {
+    public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didChange stateChanged: LKRTCSignalingState) {}
+
+    public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didAdd stream: LKRTCMediaStream) {
+        attachVideoTrack(stream.videoTracks.first)
+    }
+
+    public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didAdd rtpReceiver: LKRTCRtpReceiver, streams: [LKRTCMediaStream]) {
+        attachVideoTrack(rtpReceiver.track as? LKRTCVideoTrack ?? streams.first?.videoTracks.first)
+    }
+
+    private nonisolated func attachVideoTrack(_ track: LKRTCVideoTrack?) {
+        guard let track, videoTrack == nil, let sink = activeVideoSink else { return }
+        let adapter = PrismRTCVideoRendererAdapter(sink: sink)
+        videoAdapter = adapter
+        videoTrack = track
+        track.add(adapter)
+    }
+
+    public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didRemove stream: LKRTCMediaStream) {}
+    public nonisolated func peerConnectionShouldNegotiate(_ peerConnection: LKRTCPeerConnection) {}
+
+    public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didChange newState: LKRTCIceConnectionState) {
+        gfnLog.info("GFN ICE state: \(newState.rawValue)")
+        if newState == .connected || newState == .completed {
+            Task { @MainActor in
+                sessionState = .streaming
+            }
+        }
+    }
+
+    public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didChange newState: LKRTCIceGatheringState) {}
+
+    public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didGenerate candidate: LKRTCIceCandidate) {
+        signaling?.sendICECandidate(candidate: candidate.sdp, sdpMid: candidate.sdpMid, sdpMLineIndex: Int(candidate.sdpMLineIndex))
+    }
+
+    public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didRemove candidates: [LKRTCIceCandidate]) {}
+    public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didOpen dataChannel: LKRTCDataChannel) {
+        dataChannel.delegate = self
+    }
+
+    public nonisolated func dataChannelDidChangeState(_ dataChannel: LKRTCDataChannel) {
+        if dataChannel.label == "input_channel_v1", dataChannel.readyState == .open {
+            attachInputBridge()
+        }
+    }
+
+    public nonisolated func dataChannel(_ dataChannel: LKRTCDataChannel, didReceiveMessageWith buffer: LKRTCDataBuffer) {
+        if let rumble = GFNInputCodec.decodeRumble(buffer.data) {
+            activeInputSource?.triggerHaptics(rumble)
+        }
+    }
+}

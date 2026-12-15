@@ -1,0 +1,251 @@
+import AuthenticationServices
+import Foundation
+import Observation
+import PrismCore
+import PrismMedia
+import ProviderGFN
+import ProviderStubs
+import ProviderXbox
+
+public enum AppNavigationTab: Hashable, Sendable {
+    case home
+    case provider(ProviderID)
+    case videoLab
+    case settings
+}
+
+@MainActor
+@Observable
+public final class AppViewModel {
+    public let registry: ProviderRegistry
+    public let inputHub: UnifiedInputHub
+    public let renderer: PrismMetalRenderer?
+    public private(set) var hardwareCapabilities: HardwareVideoCapabilities
+
+    public var selectedTab: AppNavigationTab = .home
+    public var qualityConfig: StreamQualityConfig {
+        didSet {
+            saveQualityConfig()
+            renderer?.configure(quality: qualityConfig)
+            inputHub.setHapticsEnabled(qualityConfig.enableHaptics)
+        }
+    }
+
+    public private(set) var catalogsByProvider: [ProviderID: [CatalogItem]] = [:]
+    public private(set) var loadingProviders: Set<ProviderID> = []
+    public var searchQueries: [ProviderID: String] = [:]
+    public var lastErrorMessage: String?
+
+    public var activeDeviceCodePrompt: DeviceCodePromptInfo?
+    private var deviceCodeTask: Task<Void, Never>?
+
+    public private(set) var isPresentingStream = false
+    public private(set) var isSelfTestActive = false
+    public private(set) var liveMetrics = StreamMetrics()
+    public var showTelemetryHUD = true
+    public var showVirtualGamepad = false
+
+    private let qualityDefaultsKey = "prismplay.qualityConfig.v1"
+
+    public init() {
+        let reg = ProviderRegistry()
+        reg.register(GFNProvider())
+        reg.register(XboxProvider(mode: .xboxCloud))
+        reg.register(XboxProvider(mode: .xboxRemote))
+        for stub in CleanRoomStubCatalog.allStubs() {
+            reg.register(stub)
+        }
+        self.registry = reg
+        self.inputHub = UnifiedInputHub()
+        self.renderer = PrismMetalRenderer()
+        let caps = HardwareVideoCapabilities.detect()
+        self.hardwareCapabilities = caps
+
+        if let data = UserDefaults.standard.data(forKey: qualityDefaultsKey),
+           let decoded = try? JSONDecoder().decode(StreamQualityConfig.self, from: data)
+        {
+            self.qualityConfig = decoded
+        } else {
+            self.qualityConfig = StreamQualityConfig(
+                resolution: .uhd5K,
+                frameRate: caps.maxDisplayRefreshRate >= 120 ? .fps120 : .fps60,
+                colorMode: caps.supportsHDRDisplay ? .hdr10Bit : .sdr10Bit,
+                codec: .hevcMain10,
+                chromaSubsampling: .yuv420,
+                audioChannels: .stereo,
+                maxBitrateMbps: 75,
+                enableMetalFXUpscaling: caps.supportsMetalFX,
+                lowLatencyPacing: true,
+                enableHaptics: true,
+                enablePointerLock: true
+            )
+        }
+
+        renderer?.configure(quality: qualityConfig)
+        renderer?.setMetricsHandler { [weak self] metrics in
+            Task { @MainActor [weak self] in
+                self?.liveMetrics = metrics
+            }
+        }
+    }
+
+    public func bootstrap() async {
+        hardwareCapabilities = HardwareVideoCapabilities.detect()
+        await registry.restoreAllSessions()
+    }
+
+    public func signInWeb(for providerID: ProviderID) async {
+        guard let provider = registry.provider(for: providerID) else { return }
+        lastErrorMessage = nil
+        do {
+            try await provider.signInInteractive { url, callbackScheme in
+                try await Self.runWebAuthSession(url: url, callbackScheme: callbackScheme)
+            }
+            await refreshCatalog(for: providerID)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func startDeviceCodeSignIn(for providerID: ProviderID) async {
+        guard let provider = registry.provider(for: providerID) else { return }
+        lastErrorMessage = nil
+        deviceCodeTask?.cancel()
+        do {
+            let prompt = try await provider.startDeviceCodeSignIn()
+            activeDeviceCodePrompt = prompt
+            deviceCodeTask = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await provider.completeDeviceCodeSignIn(prompt: prompt)
+                    await MainActor.run {
+                        self.activeDeviceCodePrompt = nil
+                    }
+                    await self.refreshCatalog(for: providerID)
+                } catch is CancellationError {
+                    // Cancelled by user
+                } catch {
+                    await MainActor.run {
+                        self.activeDeviceCodePrompt = nil
+                        self.lastErrorMessage = error.localizedDescription
+                    }
+                }
+            }
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func cancelDeviceCodeSignIn() {
+        deviceCodeTask?.cancel()
+        deviceCodeTask = nil
+        activeDeviceCodePrompt = nil
+    }
+
+    public func signOut(for providerID: ProviderID) async {
+        guard let provider = registry.provider(for: providerID) else { return }
+        await provider.signOut()
+        catalogsByProvider[providerID] = []
+    }
+
+    public func refreshCatalog(for providerID: ProviderID) async {
+        guard let provider = registry.provider(for: providerID) else { return }
+        loadingProviders.insert(providerID)
+        defer { loadingProviders.remove(providerID) }
+        do {
+            let items = try await provider.fetchCatalog(query: searchQueries[providerID])
+            catalogsByProvider[providerID] = items
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func startStream(providerID: ProviderID, item: CatalogItem) async {
+        guard let renderer else {
+            lastErrorMessage = "Metal rendering device unavailable on this platform."
+            return
+        }
+        lastErrorMessage = nil
+        isSelfTestActive = false
+        renderer.setSelfTestEnabled(false)
+        renderer.configure(quality: qualityConfig)
+        isPresentingStream = true
+        showVirtualGamepad = qualityConfig.enableVirtualGamepad
+        if qualityConfig.enablePointerLock {
+            inputHub.setPointerLocked(true)
+        }
+
+        do {
+            try await registry.startSession(
+                providerID: providerID,
+                item: item,
+                quality: qualityConfig,
+                videoSink: renderer,
+                inputSource: inputHub
+            )
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            await stopActiveStream()
+        }
+    }
+
+    public func startSelfTest() {
+        guard let renderer else {
+            lastErrorMessage = "Metal rendering device unavailable."
+            return
+        }
+        lastErrorMessage = nil
+        isSelfTestActive = true
+        renderer.configure(quality: qualityConfig)
+        renderer.setSelfTestEnabled(true)
+        isPresentingStream = true
+    }
+
+    public func stopActiveStream() async {
+        inputHub.setPointerLocked(false)
+        if isSelfTestActive {
+            renderer?.setSelfTestEnabled(false)
+            isSelfTestActive = false
+        }
+        await registry.stopActiveSession()
+        isPresentingStream = false
+        showVirtualGamepad = false
+    }
+
+    public func triggerHapticTest() {
+        inputHub.triggerHaptics(
+            HapticCommand(
+                controllerIndex: 0,
+                leftMotor: 0.75,
+                rightMotor: 0.55,
+                leftTrigger: 0.4,
+                rightTrigger: 0.4,
+                durationSeconds: 0.25
+            )
+        )
+    }
+
+    private func saveQualityConfig() {
+        if let data = try? JSONEncoder().encode(qualityConfig) {
+            UserDefaults.standard.set(data, forKey: qualityDefaultsKey)
+        }
+    }
+
+    private static func runWebAuthSession(url: URL, callbackScheme: String) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            let session = ASWebAuthenticationSession(
+                url: url,
+                callbackURLScheme: callbackScheme
+            ) { callbackURL, error in
+                if let callbackURL {
+                    continuation.resume(returning: callbackURL)
+                } else {
+                    continuation.resume(throwing: error ?? ProviderError.sessionFailed("Authentication cancelled."))
+                }
+            }
+            session.presentationContextProvider = PlatformAuthAnchor.shared
+            session.prefersEphemeralWebBrowserSession = false
+            session.start()
+        }
+    }
+}

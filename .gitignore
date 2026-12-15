@@ -1,0 +1,11 @@
+.DS_Store
+*.xcuserdatad
+*.xcworkspace
+DerivedData/
+.build/
+.swiftpm/
+build/
+PrismPlay.xcodeproj/
+*.ipa
+*.xcarchive
+Local.xcconfig
