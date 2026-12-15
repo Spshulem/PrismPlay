@@ -88,6 +88,18 @@ public actor GFNGamesClient {
             items {
                 id title
                 images { GAME_BOX_ART HERO_IMAGE }
+                variants { id appStore gfn { status library { status selected } } }
+            }
+        }
+    }
+    """
+
+    private static let browseQueryMinimal = """
+    query GetFilterBrowseResults($vpcId: String!, $locale: String!, $sortString: String!, $fetchCount: Int!, $cursor: String!, $filters: AppFilterFields!) {
+        apps(vpcId: $vpcId, language: $locale, orderBy: $sortString, first: $fetchCount, after: $cursor, filters: $filters) {
+            items {
+                id title
+                images { GAME_BOX_ART HERO_IMAGE }
                 variants { id appStore gfn { status } }
             }
         }
@@ -100,11 +112,68 @@ public actor GFNGamesClient {
             items {
                 id title
                 images { GAME_BOX_ART HERO_IMAGE }
+                variants { id appStore gfn { status library { status selected } } }
+            }
+        }
+    }
+    """
+
+    private static let searchQueryMinimal = """
+    query GetSearchFilterResults($vpcId: String!, $locale: String!, $sortString: String!, $fetchCount: Int!, $cursor: String!, $searchString: String!, $filters: AppFilterFields!) {
+        apps(vpcId: $vpcId, language: $locale, orderBy: $sortString, first: $fetchCount, after: $cursor, searchQuery: $searchString, filters: $filters) {
+            items {
+                id title
+                images { GAME_BOX_ART HERO_IMAGE }
                 variants { id appStore gfn { status } }
             }
         }
     }
     """
+
+    public static func makeGraphQLRequest(
+        token: String,
+        vpcId: String,
+        query: String?,
+        fetchCount: Int = 120,
+        minimalVariants: Bool = false
+    ) throws -> URLRequest {
+        let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isSearch = !trimmed.isEmpty
+        var variables: [String: Any] = [
+            "vpcId": vpcId,
+            "locale": "en_US",
+            "sortString": isSearch ? "itemMetadata.relevance:DESC,sortName:ASC" : "sortName:ASC",
+            "fetchCount": fetchCount,
+            "cursor": "",
+            "filters": [:] as [String: Any],
+        ]
+        if isSearch {
+            variables["searchString"] = trimmed
+        }
+        let gql: String = if isSearch {
+            minimalVariants ? searchQueryMinimal : searchQuery
+        } else {
+            minimalVariants ? browseQueryMinimal : browseQuery
+        }
+        let body: [String: Any] = [
+            "query": gql,
+            "variables": variables,
+        ]
+        var req = URLRequest(url: URL(string: GFNEndpoints.graphqlEndpoint)!)
+        req.httpMethod = "POST"
+        for (k, v) in gfnStandardHeaders(
+            token: token,
+            clientId: GFNEndpoints.gfnClientID,
+            deviceId: GFNAuthClient.stableDeviceId(),
+            includeOrigin: true
+        ) {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return req
+    }
 
     public func fetchCatalog(
         token: String,
@@ -113,7 +182,6 @@ public actor GFNGamesClient {
         query: String?
     ) async throws -> [CatalogItem] {
         let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let isSearch = !trimmed.isEmpty
         let resolvedVpc: String
         if let explicit = vpcId, !explicit.isEmpty {
             resolvedVpc = explicit
@@ -122,43 +190,44 @@ public actor GFNGamesClient {
             resolvedVpc = serverInfo?.vpcId ?? "GFN-PC"
         }
 
-        var variables: [String: Any] = [
-            "vpcId": resolvedVpc,
-            "locale": "en_US",
-            "sortString": "POPULARITY_DESC",
-            "fetchCount": 80,
-            "cursor": "",
-            "filters": [:] as [String: Any],
-        ]
-        if isSearch {
-            variables["searchString"] = trimmed
-        }
-        let body: [String: Any] = [
-            "query": isSearch ? Self.searchQuery : Self.browseQuery,
-            "variables": variables,
-        ]
-        var req = URLRequest(url: URL(string: GFNEndpoints.graphqlEndpoint)!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("GFNJWT \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue(GFNEndpoints.userAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue(GFNEndpoints.gfnClientID, forHTTPHeaderField: "nv-client-id")
-        req.setValue(GFNEndpoints.webOrigin, forHTTPHeaderField: "Origin")
-        req.setValue(GFNEndpoints.webReferer, forHTTPHeaderField: "Referer")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        var lastHTTPCode = 0
+        var lastBodySnippet = ""
 
-        if let (data, resp) = try? await session.data(for: req),
-           (resp as? HTTPURLResponse)?.statusCode == 200
-        {
-            let parsed = Self.parseGraphQLCatalog(from: data)
-            if !parsed.isEmpty {
-                return parsed
+        for minimal in [false, true] {
+            let req = try Self.makeGraphQLRequest(
+                token: token,
+                vpcId: resolvedVpc,
+                query: trimmed,
+                fetchCount: 120,
+                minimalVariants: minimal
+            )
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            lastHTTPCode = code
+            if code == 200 {
+                let parsed = Self.parseGraphQLCatalog(from: data)
+                if !parsed.isEmpty {
+                    return parsed
+                }
+                let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                let hasErrors = (root?["errors"] as? [[String: Any]])?.isEmpty == false
+                if !hasErrors {
+                    // Valid GraphQL 200 response with zero matching items for this search query
+                    return []
+                }
+                lastBodySnippet = String(data: data, encoding: .utf8) ?? ""
+            } else {
+                lastBodySnippet = String(data: data, encoding: .utf8) ?? ""
+                if !trimmed.isEmpty {
+                    throw ProviderError.networkError("Catalog search failed (HTTP \(code)): \(String(lastBodySnippet.prefix(140)))")
+                }
             }
         }
 
-        // Fallback to NVIDIA public catalog endpoint if GraphQL fails or returns empty
-        return try await fetchPublicCatalogFallback(query: trimmed)
+        if trimmed.isEmpty {
+            return try await fetchPublicCatalogFallback(query: "")
+        }
+        throw ProviderError.networkError("Catalog search failed (HTTP \(lastHTTPCode)): \(String(lastBodySnippet.prefix(140)))")
     }
 
     private func fetchPublicCatalogFallback(query: String) async throws -> [CatalogItem] {
@@ -204,8 +273,17 @@ public actor GFNGamesClient {
                             let HERO_IMAGE: String?
                         }
                         struct Variant: Decodable {
+                            struct GFNInfo: Decodable {
+                                struct LibraryInfo: Decodable {
+                                    let status: String?
+                                    let selected: Bool?
+                                }
+                                let status: String?
+                                let library: LibraryInfo?
+                            }
                             let id: String?
                             let appStore: String?
+                            let gfn: GFNInfo?
                         }
                         let id: String?
                         let title: String?
@@ -223,7 +301,10 @@ public actor GFNGamesClient {
         let items = decoded?.data?.apps?.items ?? []
         return items.compactMap { entry in
             guard let id = entry.id, let title = entry.title else { return nil }
-            let primaryVariant = entry.variants?.first
+            let variants = entry.variants ?? []
+            let primaryVariant = variants.first(where: { $0.gfn?.library?.selected == true })
+                ?? variants.first(where: { $0.gfn?.library?.status == "IN_LIBRARY" })
+                ?? variants.first
             let store = primaryVariant?.appStore
             let launchAppId = primaryVariant?.id ?? id
             let art = (entry.images?.GAME_BOX_ART ?? entry.images?.HERO_IMAGE).flatMap(URL.init(string:))

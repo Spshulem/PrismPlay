@@ -114,4 +114,44 @@ struct ProviderGFNTests {
         #expect(upgrade.contains("Content-Length: 0"))
         #expect(upgrade.contains("x-nv-sessionid: sess-1"))
     }
+
+    @Test("GFNGamesClient uses valid LCARS sortString, headers, and preferred variant selection")
+    func graphqlSearchAndVariantSelection() throws {
+        let searchReq = try GFNGamesClient.makeGraphQLRequest(token: "tok", vpcId: "NP-SJC-01", query: "Warcraft")
+        #expect(searchReq.value(forHTTPHeaderField: "nv-client-type") == "NATIVE")
+        #expect(searchReq.value(forHTTPHeaderField: "nv-device-os") == "WINDOWS")
+        #expect(searchReq.value(forHTTPHeaderField: "Origin") == GFNEndpoints.webOrigin)
+        let searchBody = try #require(searchReq.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        let searchVars = try #require(searchBody["variables"] as? [String: Any])
+        #expect(searchVars["sortString"] as? String == "itemMetadata.relevance:DESC,sortName:ASC")
+        #expect(searchVars["searchString"] as? String == "Warcraft")
+
+        let browseReq = try GFNGamesClient.makeGraphQLRequest(token: "tok", vpcId: "NP-SJC-01", query: nil)
+        let browseBody = try #require(browseReq.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        let browseVars = try #require(browseBody["variables"] as? [String: Any])
+        #expect(browseVars["sortString"] as? String == "sortName:ASC")
+
+        let sampleResp = """
+        {
+          "data": {
+            "apps": {
+              "items": [
+                {
+                  "id": "game-wow",
+                  "title": "World of Warcraft",
+                  "variants": [
+                    { "id": "var-1", "appStore": "STEAM", "gfn": { "status": "AVAILABLE", "library": { "status": "NOT_IN_LIBRARY", "selected": false } } },
+                    { "id": "100851511", "appStore": "BLIZZARD", "gfn": { "status": "AVAILABLE", "library": { "status": "IN_LIBRARY", "selected": true } } }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """
+        let parsed = GFNGamesClient.parseGraphQLCatalog(from: Data(sampleResp.utf8))
+        #expect(parsed.count == 1)
+        #expect(parsed[0].title == "World of Warcraft")
+        #expect(parsed[0].metadata["launchAppId"] == "100851511")
+    }
 }

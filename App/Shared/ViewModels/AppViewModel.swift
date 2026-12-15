@@ -35,6 +35,8 @@ public final class AppViewModel {
     }
 
     public private(set) var catalogsByProvider: [ProviderID: [CatalogItem]] = [:]
+    public private(set) var favoriteItems: [CatalogItem] = []
+    public private(set) var lastInterceptedPortalItem: CatalogItem?
     public private(set) var loadingProviders: Set<ProviderID> = []
     public var searchQueries: [ProviderID: String] = [:]
     public var lastErrorMessage: String?
@@ -51,6 +53,7 @@ public final class AppViewModel {
     public var showVirtualGamepad = false
 
     private let qualityDefaultsKey = "prismplay.qualityConfig.v1"
+    private let favoritesDefaultsKey = "prismplay.favorites.v1"
 
     public init() {
         let reg = ProviderRegistry()
@@ -94,6 +97,44 @@ public final class AppViewModel {
                 self?.liveMetrics = metrics
             }
         }
+        if let favData = UserDefaults.standard.data(forKey: favoritesDefaultsKey),
+           let favDecoded = try? JSONDecoder().decode([CatalogItem].self, from: favData)
+        {
+            self.favoriteItems = favDecoded
+        }
+    }
+
+    public func isFavorite(_ item: CatalogItem) -> Bool {
+        favoriteItems.contains(where: { $0.id == item.id && $0.providerID == item.providerID })
+    }
+
+    public func toggleFavorite(_ item: CatalogItem) {
+        if let idx = favoriteItems.firstIndex(where: { $0.id == item.id && $0.providerID == item.providerID }) {
+            favoriteItems.remove(at: idx)
+        } else {
+            favoriteItems.insert(item, at: 0)
+        }
+        if let encoded = try? JSONEncoder().encode(favoriteItems) {
+            UserDefaults.standard.set(encoded, forKey: favoritesDefaultsKey)
+        }
+    }
+
+    public func favorites(for providerID: ProviderID) -> [CatalogItem] {
+        favoriteItems.filter { $0.providerID == providerID }
+    }
+
+    public func launchFromWebPortal(providerID: ProviderID, appId: String, title: String) async {
+        let item = CatalogItem(
+            id: appId,
+            providerID: providerID,
+            title: title,
+            subtitle: "Launched from Web Portal",
+            supportsHDR: true,
+            supports120Hz: true,
+            metadata: ["launchAppId": appId]
+        )
+        lastInterceptedPortalItem = item
+        await startStream(providerID: providerID, item: item)
     }
 
     public var gfnProvider: GFNProvider? {

@@ -17,6 +17,9 @@ public struct HomeHubView: View {
             VStack(alignment: .leading, spacing: 24) {
                 heroBanner
                 capabilitiesStrip
+                if !model.favoriteItems.isEmpty {
+                    favoritesSection
+                }
                 providerGridSection(title: "Streaming Engines", providers: model.registry.providers)
             }
             .padding()
@@ -96,6 +99,43 @@ public struct HomeHubView: View {
                 metricBox("Frame Rate", value: model.qualityConfig.frameRate.displayName)
                 metricBox("Color", value: model.qualityConfig.colorMode.displayName)
                 metricBox("Bitrate Cap", value: "\(model.qualityConfig.maxBitrateMbps) Mbps")
+            }
+        }
+    }
+
+    private var favoritesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Pinned Favorites")
+                .font(.headline)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(model.favoriteItems) { item in
+                        Button {
+                            Task { await model.startStream(providerID: item.providerID, item: item) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "star.fill")
+                                    .foregroundStyle(.yellow)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                    Text(item.subtitle)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Image(systemName: "play.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .prismGlassCard(cornerRadius: 14, interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
         }
     }

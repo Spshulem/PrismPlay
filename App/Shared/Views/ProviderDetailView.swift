@@ -2,9 +2,26 @@ import PrismCore
 import ProviderGFN
 import SwiftUI
 
+public enum ProviderViewMode: String, CaseIterable, Identifiable {
+    case webPortal
+    case nativeLibrary
+    case favorites
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .webPortal: "Web Portal"
+        case .nativeLibrary: "Native Library"
+        case .favorites: "Favorites"
+        }
+    }
+}
+
 public struct ProviderDetailView: View {
     @Bindable var model: AppViewModel
     public let providerID: ProviderID
+    @State private var displayMode: ProviderViewMode = .nativeLibrary
 
     public init(model: AppViewModel, providerID: ProviderID) {
         self.model = model
@@ -13,8 +30,42 @@ public struct ProviderDetailView: View {
 
     public var body: some View {
         if let provider = model.registry.provider(for: providerID) {
-            content(provider)
+            baseView(provider)
                 .navigationTitle(provider.descriptor.displayName)
+                .task(id: providerID) {
+                    if ProviderWebPortalConfig.url(for: providerID) == nil && displayMode == .webPortal {
+                        displayMode = .nativeLibrary
+                    }
+                    let hasHosts = (provider as? any HostManagementCapability)?.knownHosts.isEmpty == false
+                    if (provider.authState.isSignedIn || hasHosts),
+                       (model.catalogsByProvider[providerID] ?? []).isEmpty
+                    {
+                        await model.refreshCatalog(for: providerID)
+                    }
+                }
+        } else {
+            ContentUnavailableView("Provider Unavailable", systemImage: "exclamationmark.triangle")
+        }
+    }
+
+    @ViewBuilder
+    private func baseView(_ provider: any StreamingProvider) -> some View {
+        if displayMode == .webPortal, let portalURL = ProviderWebPortalConfig.url(for: providerID) {
+            VStack(spacing: 0) {
+                VStack(spacing: 8) {
+                    modePicker
+                    if let gfn = provider as? GFNProvider, gfn.authState.isSignedIn, !gfn.availableServerZones.isEmpty {
+                        gfnOptionsStrip(gfn)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+
+                ProviderWebPortalView(model: model, providerID: providerID, portalURL: portalURL)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            scrollableLibraryView(provider)
                 .searchable(
                     text: Binding(
                         get: { model.searchQueries[providerID] ?? "" },
@@ -24,6 +75,14 @@ public struct ProviderDetailView: View {
                 )
                 .onSubmit(of: .search) {
                     Task { await model.refreshCatalog(for: providerID) }
+                }
+                .task(id: "\(providerID.rawValue)|\(model.searchQueries[providerID] ?? "")|\(displayMode.rawValue)") {
+                    guard displayMode == .nativeLibrary else { return }
+                    let hasHosts = (provider as? any HostManagementCapability)?.knownHosts.isEmpty == false
+                    guard provider.authState.isSignedIn || hasHosts else { return }
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled else { return }
+                    await model.refreshCatalog(for: providerID)
                 }
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
@@ -38,40 +97,26 @@ public struct ProviderDetailView: View {
                         }
                     }
                 }
-                .task(id: providerID) {
-                    let hasHosts = (provider as? any HostManagementCapability)?.knownHosts.isEmpty == false
-                    if (provider.authState.isSignedIn || hasHosts),
-                       (model.catalogsByProvider[providerID] ?? []).isEmpty
-                    {
-                        await model.refreshCatalog(for: providerID)
-                    }
-                }
-        } else {
-            ContentUnavailableView("Provider Unavailable", systemImage: "exclamationmark.triangle")
         }
     }
 
-    private func providerIDBinding(for gfn: GFNProvider) -> Binding<GFNLoginProvider> {
-        Binding(
-            get: { gfn.selectedLoginProvider },
-            set: { gfn.selectedLoginProvider = $0 }
-        )
-    }
-
     @ViewBuilder
-    private func content(_ provider: any StreamingProvider) -> some View {
+    private func scrollableLibraryView(_ provider: any StreamingProvider) -> some View {
         let hostManager = provider as? any HostManagementCapability
         let hasReadyTargets = provider.authState.isSignedIn || (hostManager?.knownHosts.isEmpty == false)
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
+                modePicker
                 headerCard(provider, hostManager: hostManager)
 
                 if let gfn = provider as? GFNProvider {
                     gfnOptionsStrip(gfn)
                 }
 
-                if !hasReadyTargets {
+                if displayMode == .favorites {
+                    favoritesSection()
+                } else if !hasReadyTargets {
                     signedOutPrompt(provider, hostManager: hostManager)
                 } else {
                     catalogSection(provider)
@@ -82,30 +127,54 @@ public struct ProviderDetailView: View {
     }
 
     @ViewBuilder
-    private func gfnOptionsStrip(_ gfn: GFNProvider) -> some View {
-        HStack(spacing: 12) {
-            if !gfn.authState.isSignedIn, !gfn.availableLoginProviders.isEmpty {
-                Picker("Login Partner", selection: providerIDBinding(for: gfn)) {
-                    ForEach(gfn.availableLoginProviders) { partner in
-                        Text(partner.displayName).tag(partner)
-                    }
-                }
-            }
-            if gfn.authState.isSignedIn, !gfn.availableServerZones.isEmpty {
-                Picker("Server Zone", selection: Binding(
-                    get: { gfn.selectedServerZone },
-                    set: { gfn.selectedServerZone = $0 }
-                )) {
-                    Text("Auto").tag(GFNServerZone?.none)
-                    ForEach(gfn.availableServerZones) { zone in
-                        Text(zone.name).tag(Optional(zone))
-                    }
-                }
+    private var modePicker: some View {
+        let availableModes: [ProviderViewMode] = ProviderWebPortalConfig.url(for: providerID) != nil
+            ? [.webPortal, .nativeLibrary, .favorites]
+            : [.nativeLibrary, .favorites]
+        Picker("View Mode", selection: $displayMode) {
+            ForEach(availableModes) { mode in
+                Text(mode.title).tag(mode)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .prismGlassCard(cornerRadius: 14)
+        .pickerStyle(.segmented)
+    }
+
+    private func providerIDBinding(for gfn: GFNProvider) -> Binding<GFNLoginProvider> {
+        Binding(
+            get: { gfn.selectedLoginProvider },
+            set: { gfn.selectedLoginProvider = $0 }
+        )
+    }
+
+    @ViewBuilder
+    private func gfnOptionsStrip(_ gfn: GFNProvider) -> some View {
+        let shouldShow = (!gfn.authState.isSignedIn && !gfn.availableLoginProviders.isEmpty)
+            || (gfn.authState.isSignedIn && !gfn.availableServerZones.isEmpty)
+        if shouldShow {
+            HStack(spacing: 12) {
+                if !gfn.authState.isSignedIn, !gfn.availableLoginProviders.isEmpty {
+                    Picker("Login Partner", selection: providerIDBinding(for: gfn)) {
+                        ForEach(gfn.availableLoginProviders) { partner in
+                            Text(partner.displayName).tag(partner)
+                        }
+                    }
+                }
+                if gfn.authState.isSignedIn, !gfn.availableServerZones.isEmpty {
+                    Picker("Server Zone", selection: Binding(
+                        get: { gfn.selectedServerZone },
+                        set: { gfn.selectedServerZone = $0 }
+                    )) {
+                        Text("Auto").tag(GFNServerZone?.none)
+                        ForEach(gfn.availableServerZones) { zone in
+                            Text(zone.name).tag(Optional(zone))
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .prismGlassCard(cornerRadius: 14)
+        }
     }
 
     private func headerCard(_ provider: any StreamingProvider, hostManager: (any HostManagementCapability)?) -> some View {
@@ -205,7 +274,7 @@ public struct ProviderDetailView: View {
         } description: {
             Text(hostManager != nil
                 ? "Scan your local network or add a manual host IP and PIN to start streaming from \(provider.descriptor.displayName)."
-                : "Sign in with your own \(provider.descriptor.displayName) account to load your playable library.")
+                : "Sign in with your own \(provider.descriptor.displayName) account or switch to Web Portal above.")
         } actions: {
             HStack(spacing: 12) {
                 if hostManager != nil {
@@ -232,15 +301,34 @@ public struct ProviderDetailView: View {
     }
 
     @ViewBuilder
+    private func favoritesSection() -> some View {
+        let favs = model.favorites(for: providerID)
+        if favs.isEmpty {
+            ContentUnavailableView(
+                "No Saved Favorites",
+                systemImage: "star",
+                description: Text("Tap the star on any game card (or Save Game after launching from Web Portal) to pin it here and on Home.")
+            )
+            .frame(maxWidth: .infinity, minHeight: 220)
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
+                ForEach(favs) { item in
+                    catalogCard(item)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private func catalogSection(_ provider: any StreamingProvider) -> some View {
         let items = model.catalogsByProvider[providerID] ?? []
         let isLoading = model.loadingProviders.contains(providerID)
 
         if items.isEmpty && !isLoading {
             ContentUnavailableView(
-                provider.descriptor.supportsConsoleTargets ? "No Hosts or Consoles Ready" : "No Titles Loaded",
+                provider.descriptor.supportsConsoleTargets ? "No Hosts or Consoles Ready" : "No Matching Titles",
                 systemImage: "tray",
-                description: Text("Pull to refresh or tap Refresh to load available targets.")
+                description: Text("Try another search query, tap Refresh, or browse directly in Web Portal above.")
             )
         } else {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
@@ -252,19 +340,44 @@ public struct ProviderDetailView: View {
     }
 
     private func catalogCard(_ item: CatalogItem) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let art = item.artworkURL {
-                AsyncImage(url: art) { phase in
-                    switch phase {
-                    case let .success(image):
-                        image.resizable().scaledToFill()
-                    default:
-                        Rectangle().fill(.quaternary)
+        let starred = model.isFavorite(item)
+        return VStack(alignment: .leading, spacing: 10) {
+            ZStack(alignment: .topTrailing) {
+                if let art = item.artworkURL {
+                    AsyncImage(url: art) { phase in
+                        switch phase {
+                        case let .success(image):
+                            image.resizable().scaledToFill()
+                        default:
+                            Rectangle().fill(.quaternary)
+                        }
                     }
+                    .frame(height: 118)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                } else {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(.quaternary.opacity(0.45))
+                        .frame(height: 60)
+                        .overlay {
+                            Image(systemName: item.isConsoleTarget ? "gamecontroller" : "rectangle.on.rectangle.angled")
+                                .foregroundStyle(.secondary)
+                        }
                 }
-                .frame(height: 118)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                Button {
+                    model.toggleFavorite(item)
+                } label: {
+                    Image(systemName: starred ? "star.fill" : "star")
+                        .foregroundStyle(starred ? .yellow : .white)
+                        .padding(7)
+                        .background(.black.opacity(0.55), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .padding(6)
+                .help(starred ? "Remove from Favorites" : "Save to Favorites")
             }
+
             Text(item.title)
                 .font(.headline)
                 .lineLimit(1)
