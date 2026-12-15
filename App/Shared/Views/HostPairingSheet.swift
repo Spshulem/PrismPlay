@@ -97,6 +97,14 @@ public struct HostPairingSheet: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
+                                Button {
+                                    Task { await model.wakeHost(for: provider.descriptor.id, host: host) }
+                                } label: {
+                                    Image(systemName: "power")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Wake Host")
+
                                 if host.isPaired {
                                     PrismStatusBadge("Paired", systemImage: "checkmark.seal.fill", tint: .green)
                                 } else {

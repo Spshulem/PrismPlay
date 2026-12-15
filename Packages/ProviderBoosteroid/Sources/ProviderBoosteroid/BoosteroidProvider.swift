@@ -31,6 +31,7 @@ public final class BoosteroidProvider: NSObject, StreamingProvider, @unchecked S
     @MainActor public private(set) var latestMetrics = StreamMetrics()
 
     private let client = BoosteroidClient()
+    private let statsPoller = PrismRTCStatsPoller()
     private var tokens: BoosteroidSessionTokens?
     private var activeDetails: BoosteroidSessionDetails?
     private var signalingClient: BoosteroidWebRTCClient?
@@ -39,6 +40,7 @@ public final class BoosteroidProvider: NSObject, StreamingProvider, @unchecked S
     private var videoAdapter: PrismRTCVideoRendererAdapter?
     private var videoTrack: LKRTCVideoTrack?
     private var inputTokenIDs: (UUID?, UUID?, UUID?) = (nil, nil, nil)
+    private var icePollingTask: Task<Void, Never>?
     private weak var activeInputSource: (any InputEventSource)?
     private weak var activeVideoSink: (any VideoFrameSink)?
 
@@ -168,6 +170,9 @@ public final class BoosteroidProvider: NSObject, StreamingProvider, @unchecked S
             throw ProviderError.sessionFailed("Unable to allocate Boosteroid WebRTC peer connection.")
         }
         peerConnection = pc
+        statsPoller.start(peerConnection: pc, sink: videoSink) { [weak self] metrics in
+            self?.latestMetrics = metrics
+        }
 
         let dcConfig = LKRTCDataChannelConfiguration()
         dcConfig.isOrdered = true
@@ -201,12 +206,13 @@ public final class BoosteroidProvider: NSObject, StreamingProvider, @unchecked S
             }
         }
 
-        for candidate in await webRTC.fetchRemoteIceCandidates() {
-            try? await pc.add(candidate)
-        }
+        startRemoteICEPolling(webRTC: webRTC, peerConnection: pc)
     }
 
     public func stopSession() async {
+        statsPoller.stop()
+        icePollingTask?.cancel()
+        icePollingTask = nil
         if let source = activeInputSource {
             if let g = inputTokenIDs.0 { source.removeGamepadHandler(g) }
             if let m = inputTokenIDs.1 { source.removeMouseHandler(m) }
@@ -238,8 +244,26 @@ public final class BoosteroidProvider: NSObject, StreamingProvider, @unchecked S
         }
     }
 
+    private func startRemoteICEPolling(webRTC: BoosteroidWebRTCClient, peerConnection: LKRTCPeerConnection) {
+        icePollingTask?.cancel()
+        icePollingTask = Task { [weak peerConnection] in
+            var seen = Set<String>()
+            for _ in 0 ..< 20 {
+                if Task.isCancelled { return }
+                let candidates = await webRTC.fetchRemoteIceCandidates()
+                for c in candidates where seen.insert(c.sdp).inserted {
+                    try? await peerConnection?.add(c)
+                }
+                try? await Task.sleep(for: .milliseconds(750))
+            }
+        }
+    }
+
     private func attachInputBridge() {
         guard let source = activeInputSource else { return }
+        if let dc = inputChannel, dc.readyState == .open {
+            _ = dc.sendData(LKRTCDataBuffer(data: BoosteroidInputCodec.encodeControllerConnected(id: 0, name: "PrismPlay Controller"), isBinary: false))
+        }
         let gId = source.addGamepadHandler { [weak self] state in
             guard let dc = self?.inputChannel, dc.readyState == .open else { return }
             _ = dc.sendData(LKRTCDataBuffer(data: BoosteroidInputCodec.encodeGamepad(state), isBinary: false))

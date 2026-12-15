@@ -85,22 +85,29 @@ public final class MoonlightProvider: NSObject, HostManagementCapability, @unche
         guard !trimmedAddress.isEmpty else {
             throw ProviderError.networkError("Host address cannot be empty.")
         }
-        let resolvedName: String
+        var resolvedPort = port
+        var resolvedName = name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? name! : trimmedAddress
         var paired = false
+        var macAddress: String?
         if let info = try? await hostClient.fetchServerInfo(address: trimmedAddress, port: port) {
-            resolvedName = name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? name! : info.hostname
+            if name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                resolvedName = info.hostname
+            }
+            resolvedPort = info.externalPort
             paired = info.isPaired
-        } else {
-            resolvedName = name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? name! : trimmedAddress
+            macAddress = info.macAddress
         }
         let entry = ManualHostEntry(
-            id: "moonlight:\(trimmedAddress):\(port)",
+            id: "moonlight:\(trimmedAddress):\(resolvedPort)",
             providerID: .moonlight,
             name: resolvedName,
             hostAddress: trimmedAddress,
-            port: port,
+            port: resolvedPort,
             isPaired: paired
         )
+        if let macAddress {
+            await hostClient.saveMAC(macAddress, for: entry.id)
+        }
         var current = await hostClient.loadHosts()
         current.removeAll { $0.id == entry.id }
         current.append(entry)
@@ -134,6 +141,10 @@ public final class MoonlightProvider: NSObject, HostManagementCapability, @unche
             knownHosts = hosts
             updateAuthSummary(from: hosts)
         }
+    }
+
+    public func wakeHost(hostID: String) async throws {
+        try await hostClient.sendWakeOnLAN(hostID: hostID)
     }
 
     public func fetchCatalog(query: String?) async throws -> [CatalogItem] {

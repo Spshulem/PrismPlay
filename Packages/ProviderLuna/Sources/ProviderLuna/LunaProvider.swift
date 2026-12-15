@@ -31,10 +31,12 @@ public final class LunaProvider: NSObject, StreamingProvider, @unchecked Sendabl
     @MainActor public private(set) var latestMetrics = StreamMetrics()
 
     private let client = LunaAuthAndClient()
+    private let statsPoller = PrismRTCStatsPoller()
     private var tokens: LunaSessionTokens?
     private var peerConnection: LKRTCPeerConnection?
     private var inputChannel: LKRTCDataChannel?
     private var signalingSocket: URLSessionWebSocketTask?
+    private var receiveTask: Task<Void, Never>?
     private var videoAdapter: PrismRTCVideoRendererAdapter?
     private var videoTrack: LKRTCVideoTrack?
     private var inputTokenIDs: (UUID?, UUID?, UUID?) = (nil, nil, nil)
@@ -149,11 +151,16 @@ public final class LunaProvider: NSObject, StreamingProvider, @unchecked Sendabl
         let config = LKRTCConfiguration()
         config.iceServers = [LKRTCIceServer(urlStrings: allocation.iceURLs)]
         config.sdpSemantics = .unifiedPlan
+        config.continualGatheringPolicy = .gatherContinually
+
         let constraints = LKRTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let pc = Self.peerConnectionFactory.peerConnection(with: config, constraints: constraints, delegate: self) else {
             throw ProviderError.sessionFailed("Unable to allocate Luna WebRTC peer connection.")
         }
         peerConnection = pc
+        statsPoller.start(peerConnection: pc, sink: videoSink) { [weak self] metrics in
+            self?.latestMetrics = metrics
+        }
 
         let dcConfig = LKRTCDataChannelConfiguration()
         dcConfig.isOrdered = true
@@ -165,9 +172,38 @@ public final class LunaProvider: NSObject, StreamingProvider, @unchecked Sendabl
         let ws = URLSession.shared.webSocketTask(with: allocation.signalingURL)
         signalingSocket = ws
         ws.resume()
+        startSignalingReceiveLoop(ws: ws, peerConnection: pc)
+
+        let offerConstraints = LKRTCMediaConstraints(
+            mandatoryConstraints: ["OfferToReceiveVideo": "true", "OfferToReceiveAudio": "true"],
+            optionalConstraints: nil
+        )
+        let offer: LKRTCSessionDescription = try await withCheckedThrowingContinuation { cont in
+            pc.offer(for: offerConstraints) { sdp, err in
+                if let err { cont.resume(throwing: err) }
+                else if let sdp { cont.resume(returning: sdp) }
+                else { cont.resume(throwing: ProviderError.sessionFailed("No Luna WebRTC offer generated.")) }
+            }
+        }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            pc.setLocalDescription(offer) { err in
+                if let err { cont.resume(throwing: err) } else { cont.resume() }
+            }
+        }
+
+        if let offerData = try? JSONSerialization.data(withJSONObject: [
+            "type": "offer",
+            "sessionId": allocation.sessionId,
+            "sdp": offer.sdp,
+        ]), let text = String(data: offerData, encoding: .utf8) {
+            try? await ws.send(.string(text))
+        }
     }
 
     public func stopSession() async {
+        statsPoller.stop()
+        receiveTask?.cancel()
+        receiveTask = nil
         if let source = activeInputSource {
             if let g = inputTokenIDs.0 { source.removeGamepadHandler(g) }
             if let m = inputTokenIDs.1 { source.removeMouseHandler(m) }
@@ -190,6 +226,49 @@ public final class LunaProvider: NSObject, StreamingProvider, @unchecked Sendabl
         await MainActor.run {
             StreamAudioCoordinator.shared.deactivate()
             sessionState = .ended
+        }
+    }
+
+    private func startSignalingReceiveLoop(ws: URLSessionWebSocketTask, peerConnection: LKRTCPeerConnection) {
+        receiveTask?.cancel()
+        receiveTask = Task { [weak self, weak peerConnection] in
+            while !Task.isCancelled {
+                do {
+                    let message = try await ws.receive()
+                    guard !Task.isCancelled, let pc = peerConnection else { return }
+                    let rawData: Data? = switch message {
+                    case let .string(text): Data(text.utf8)
+                    case let .data(data): data
+                    @unknown default: nil
+                    }
+                    guard let rawData,
+                          let json = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any]
+                    else { continue }
+
+                    let kind = json["type"] as? String
+                    if kind == "answer", let sdp = json["sdp"] as? String {
+                        let remoteDesc = LKRTCSessionDescription(type: .answer, sdp: sdp)
+                        try? await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                            pc.setRemoteDescription(remoteDesc) { err in
+                                if let err { cont.resume(throwing: err) } else { cont.resume() }
+                            }
+                        }
+                    } else if (kind == "iceCandidate" || json["candidate"] != nil),
+                              let cand = json["candidate"] as? String
+                    {
+                        let mid = json["sdpMid"] as? String
+                        let idx = (json["sdpMLineIndex"] as? Int32) ?? 0
+                        try? await pc.add(LKRTCIceCandidate(sdp: cand, sdpMLineIndex: idx, sdpMid: mid))
+                    } else if kind == "error", let msg = json["message"] as? String {
+                        await MainActor.run {
+                            self?.sessionState = .failed(msg)
+                        }
+                        return
+                    }
+                } catch {
+                    return
+                }
+            }
         }
     }
 
@@ -241,7 +320,22 @@ extension LunaProvider: LKRTCPeerConnectionDelegate, LKRTCDataChannelDelegate {
     }
 
     public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didChange newState: LKRTCIceGatheringState) {}
-    public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didGenerate candidate: LKRTCIceCandidate) {}
+
+    public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didGenerate candidate: LKRTCIceCandidate) {
+        guard let ws = signalingSocket,
+              let data = try? JSONSerialization.data(withJSONObject: [
+                  "type": "iceCandidate",
+                  "candidate": candidate.sdp,
+                  "sdpMid": candidate.sdpMid ?? "0",
+                  "sdpMLineIndex": candidate.sdpMLineIndex,
+              ]),
+              let text = String(data: data, encoding: .utf8)
+        else { return }
+        Task {
+            try? await ws.send(.string(text))
+        }
+    }
+
     public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didRemove candidates: [LKRTCIceCandidate]) {}
 
     public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didOpen dataChannel: LKRTCDataChannel) {

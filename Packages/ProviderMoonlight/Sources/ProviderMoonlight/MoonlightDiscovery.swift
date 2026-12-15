@@ -7,6 +7,7 @@ import PrismCore
 public struct MoonlightServerInfo: Equatable, Sendable {
     public let hostname: String
     public let uniqueID: String
+    public let macAddress: String?
     public let httpsPort: Int
     public let externalPort: Int
     public let isPaired: Bool
@@ -16,6 +17,7 @@ public struct MoonlightServerInfo: Equatable, Sendable {
     public init(
         hostname: String,
         uniqueID: String,
+        macAddress: String? = nil,
         httpsPort: Int = 47984,
         externalPort: Int = 47989,
         isPaired: Bool = false,
@@ -24,6 +26,7 @@ public struct MoonlightServerInfo: Equatable, Sendable {
     ) {
         self.hostname = hostname
         self.uniqueID = uniqueID
+        self.macAddress = macAddress
         self.httpsPort = httpsPort
         self.externalPort = externalPort
         self.isPaired = isPaired
@@ -49,6 +52,7 @@ public enum MoonlightXMLParser {
         return MoonlightServerInfo(
             hostname: hostname,
             uniqueID: uniqueID,
+            macAddress: tags["mac"],
             httpsPort: httpsPort,
             externalPort: extPort,
             isPaired: paired,
@@ -213,18 +217,80 @@ public enum MoonlightPairingCrypto {
     }
 }
 
+public final nonisolated class MoonlightSelfSignedTLSDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+    public override init() {
+        super.init()
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge
+    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust
+        {
+            return (.useCredential, URLCredential(trust: trust))
+        }
+        return (.performDefaultHandling, nil)
+    }
+}
+
 /// Discovers Sunshine/Apollo/GameStream hosts on the local network via `_nvstream._tcp` Bonjour
-/// and talks to hosts over HTTP/HTTPS XML endpoints.
+/// and talks to hosts over HTTP/HTTPS (accepting Sunshine self-signed LAN certificates).
 public actor MoonlightHostClient {
     private static let hostsKeychainKey = "provider.moonlight.hosts"
     private static let clientUUIDKey = "provider.moonlight.clientuuid"
+    private static let macsKeychainKey = "provider.moonlight.macs"
 
     private let keychain: KeychainStore
     private let urlSession: URLSession
 
-    public init(keychain: KeychainStore = KeychainStore(), urlSession: URLSession = .shared) {
+    public init(keychain: KeychainStore = KeychainStore(), urlSession: URLSession? = nil) {
         self.keychain = keychain
-        self.urlSession = urlSession
+        if let urlSession {
+            self.urlSession = urlSession
+        } else {
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForRequest = 10
+            self.urlSession = URLSession(configuration: config, delegate: MoonlightSelfSignedTLSDelegate(), delegateQueue: nil)
+        }
+    }
+
+    public static func buildWakeOnLANPacket(macAddress: String) -> Data? {
+        let hexPairs = macAddress
+            .replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hexPairs.count == 12 else { return nil }
+        let macBytes = MoonlightPairingCrypto.data(fromHex: hexPairs)
+        guard macBytes.count == 6 else { return nil }
+        var packet = Data(repeating: 0xFF, count: 6)
+        for _ in 0 ..< 16 {
+            packet.append(macBytes)
+        }
+        return packet
+    }
+
+    public func sendWakeOnLAN(hostID: String) async throws {
+        let macMap = (try? keychain.loadCodable([String: String].self, account: Self.macsKeychainKey)) ?? [:]
+        guard let mac = macMap[hostID],
+              let packet = Self.buildWakeOnLANPacket(macAddress: mac)
+        else {
+            throw ProviderError.sessionFailed("No MAC address stored for this host. Refresh /serverinfo while the PC is online first.")
+        }
+        let conn = NWConnection(host: "255.255.255.255", port: 9, using: .udp)
+        conn.stateUpdateHandler = { state in
+            if case .ready = state {
+                conn.send(content: packet, completion: .contentProcessed { _ in conn.cancel() })
+            }
+        }
+        conn.start(queue: DispatchQueue(label: "org.prismplay.moonlight.wol"))
+    }
+
+    public func saveMAC(_ mac: String, for hostID: String) {
+        var macMap = (try? keychain.loadCodable([String: String].self, account: Self.macsKeychainKey)) ?? [:]
+        macMap[hostID] = mac
+        try? keychain.saveCodable(macMap, account: Self.macsKeychainKey)
     }
 
     public func clientUniqueID() -> String {

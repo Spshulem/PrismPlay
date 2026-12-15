@@ -204,7 +204,13 @@ public final nonisolated class MoonlightStreamTransport: @unchecked Sendable {
         let flags = packet[20]
         let isSOF = (flags & 0x04) != 0
         let isEOF = (flags & 0x02) != 0
-        let payload = packet.subdata(in: 28 ..< packet.count)
+        let isEncrypted = (flags & 0x80) != 0
+        var payload = packet.subdata(in: 28 ..< packet.count)
+        if isEncrypted, aesKey.count == kCCKeySizeAES128, !payload.isEmpty {
+            if let decrypted = decryptCBCFrameChunk(payload, frameIndex: frameIndex) {
+                payload = decrypted
+            }
+        }
 
         let completeFrame: Data? = frameLock.withLock { assembler in
             if isSOF || assembler.currentFrameIndex != frameIndex {
@@ -223,5 +229,36 @@ public final nonisolated class MoonlightStreamTransport: @unchecked Sendable {
         if let completeFrame, !completeFrame.isEmpty {
             decoder.decodeAccessUnit(completeFrame, timestampNs: Int64(frameIndex) &* 8_333_333)
         }
+    }
+
+    private func decryptCBCFrameChunk(_ ciphertext: Data, frameIndex: UInt32) -> Data? {
+        var iv = Data(count: kCCBlockSizeAES128)
+        var leIndex = frameIndex.littleEndian
+        iv.replaceSubrange(0 ..< 4, with: withUnsafeBytes(of: &leIndex) { Data($0) })
+        let outLength = ciphertext.count + kCCBlockSizeAES128
+        var output = Data(count: outLength)
+        var bytesMoved = 0
+        let status: CCCryptorStatus = output.withUnsafeMutableBytes { outBytes in
+            ciphertext.withUnsafeBytes { inBytes in
+                aesKey.withUnsafeBytes { keyBytes in
+                    iv.withUnsafeBytes { ivBytes in
+                        CCCrypt(
+                            CCOperation(kCCDecrypt),
+                            CCAlgorithm(kCCAlgorithmAES),
+                            CCOptions(0),
+                            keyBytes.baseAddress,
+                            aesKey.count,
+                            ivBytes.baseAddress,
+                            inBytes.baseAddress,
+                            ciphertext.count,
+                            outBytes.baseAddress,
+                            outLength,
+                            &bytesMoved
+                        )
+                    }
+                }
+            }
+        }
+        return status == kCCSuccess ? output.prefix(bytesMoved) : nil
     }
 }

@@ -69,16 +69,8 @@ public struct MainShellView: View {
                 }
 
                 Section("Streaming Providers") {
-                    ForEach(model.registry.readyProviders, id: \.descriptor.id) { provider in
+                    ForEach(model.registry.providers, id: \.descriptor.id) { provider in
                         sidebarRow(for: provider)
-                    }
-                }
-
-                if !model.registry.roadmapProviders.isEmpty {
-                    Section("Clean-Room Roadmap") {
-                        ForEach(model.registry.roadmapProviders, id: \.descriptor.id) { provider in
-                            sidebarRow(for: provider)
-                        }
                     }
                 }
 
@@ -120,19 +112,10 @@ public struct MainShellView: View {
 
             NavigationStack {
                 List {
-                    Section("Active Streaming Engines") {
-                        ForEach(model.registry.readyProviders, id: \.descriptor.id) { provider in
+                    Section("Streaming Engines") {
+                        ForEach(model.registry.providers, id: \.descriptor.id) { provider in
                             NavigationLink(value: provider.descriptor.id) {
                                 providerRowLabel(provider)
-                            }
-                        }
-                    }
-                    if !model.registry.roadmapProviders.isEmpty {
-                        Section("Roadmap") {
-                            ForEach(model.registry.roadmapProviders, id: \.descriptor.id) { provider in
-                                NavigationLink(value: provider.descriptor.id) {
-                                    providerRowLabel(provider)
-                                }
                             }
                         }
                     }
@@ -202,10 +185,6 @@ public struct MainShellView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                     .font(.caption)
-            } else if provider.descriptor.maturity == .roadmapStub {
-                Text(provider.descriptor.roadmapMilestone ?? "Soon")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             }
         }
     }

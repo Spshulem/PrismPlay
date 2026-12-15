@@ -224,6 +224,10 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
         await MainActor.run { knownHosts = list }
     }
 
+    public func wakeConsole(address: String, isPS5: Bool = true) async {
+        await authClient.sendWakeupPacket(address: address, isPS5: isPS5)
+    }
+
     public func fetchCatalog(query: String?) async throws -> [CatalogItem] {
         let list = await authClient.loadConsoles()
         let items = list.map { console in
@@ -325,6 +329,10 @@ public final class PlayStationCloudProvider: NSObject, StreamingProvider, @unche
     private let authClient = PSNAuthAndDiscoveryClient()
     private let cloudClient = PSPlusCloudClient()
     private var tokens: PSNSessionTokens?
+    private var cloudTransport: PlayStationStreamTransport?
+    private weak var activeInputSource: (any InputEventSource)?
+    private weak var activeVideoSink: (any VideoFrameSink)?
+    private var gamepadToken: UUID?
 
     public override init() {
         super.init()
@@ -393,17 +401,48 @@ public final class PlayStationCloudProvider: NSObject, StreamingProvider, @unche
         guard let tokens else {
             throw ProviderError.notSignedIn(descriptor.displayName)
         }
+        await stopSession()
+        activeVideoSink = videoSink
+        activeInputSource = inputSource
+
         let launchId = item.metadata["launchId"] ?? item.id
-        await MainActor.run { sessionState = .allocating(status: "Requesting PS Plus Cloud instance…") }
-        _ = try await cloudClient.startCloudSession(
+        await MainActor.run {
+            sessionState = .allocating(status: "Requesting PS Plus Cloud instance…")
+            StreamAudioCoordinator.shared.configureForStreaming(enableMicrophone: quality.enableMicrophone)
+        }
+        let streamURL = try await cloudClient.startCloudSession(
             titleId: launchId,
             accessToken: tokens.accessToken,
             quality: quality
         )
+        let host = streamURL.host ?? "cloud.playstation.com"
+        let port = streamURL.port ?? 9295
+        let transport = PlayStationStreamTransport(
+            hostAddress: host,
+            port: port,
+            registKey: tokens.accessToken,
+            quality: quality,
+            videoSink: videoSink
+        )
+        cloudTransport = transport
+        await MainActor.run { sessionState = .connecting }
+        try await transport.start { haptic in
+            inputSource.triggerHaptics(haptic)
+        }
+        gamepadToken = inputSource.addGamepadHandler { state in
+            transport.sendControllerReport(state)
+        }
         await MainActor.run { sessionState = .streaming }
     }
 
     public func stopSession() async {
+        if let token = gamepadToken {
+            activeInputSource?.removeGamepadHandler(token)
+        }
+        gamepadToken = nil
+        cloudTransport?.stop()
+        cloudTransport = nil
+        activeVideoSink?.resetVideoSurface()
         await MainActor.run {
             StreamAudioCoordinator.shared.deactivate()
             sessionState = .ended

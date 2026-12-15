@@ -41,7 +41,7 @@ struct ProviderBoosteroidTests {
             GamepadInputState(buttons: [.south, .rightShoulder], leftTrigger: 0.5, leftStickX: -0.25)
         )
         let decoded = try JSONSerialization.jsonObject(with: gp) as? [String: Any]
-        #expect(decoded?["type"] as? String == "gamepad")
+        #expect(decoded?["type"] as? String == "controller")
         #expect(decoded?["buttons"] as? UInt16 == GamepadButtonMask([.south, .rightShoulder]).rawValue)
 
         let rumblePayload = Data("{\"type\":\"rumble\",\"left\":0.75,\"right\":0.25,\"index\":1}".utf8)
@@ -49,5 +49,18 @@ struct ProviderBoosteroidTests {
         #expect(haptic?.leftMotor == 0.75)
         #expect(haptic?.rightMotor == 0.25)
         #expect(haptic?.controllerIndex == 1)
+    }
+
+    @Test("BoosteroidClient generates lowercase UUID auth-code and exact OpenStroid sync payload")
+    func clientSideQRCodeAndPayload() async throws {
+        let client = BoosteroidClient()
+        let prompt = try await client.syncQRCodeLogin()
+        #expect(prompt.id == prompt.id.lowercased())
+        #expect(UUID(uuidString: prompt.id) != nil)
+        #expect(prompt.verificationURL.absoluteString.contains("auth-code=\(prompt.id)"))
+
+        let payload = BoosteroidClient.qrSyncPayload(authCode: prompt.id)
+        #expect(payload["auth-code"] as? String == prompt.id)
+        #expect(payload["clientId"] as? Int == 6)
     }
 }

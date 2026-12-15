@@ -70,6 +70,12 @@ public struct StreamSessionView: View {
                 if m.rttMs > 0 {
                     badge(String(format: "%.1f ms RTT", m.rttMs))
                 }
+                if m.bitrateMbps > 0 {
+                    badge(String(format: "%.1f Mbps", m.bitrateMbps))
+                }
+                if m.packetLossPercent > 0.05 {
+                    badge(String(format: "%.2f%% loss", m.packetLossPercent))
+                }
             }
         }
         .padding(12)

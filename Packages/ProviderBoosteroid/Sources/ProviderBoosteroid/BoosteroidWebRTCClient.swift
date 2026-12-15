@@ -9,15 +9,26 @@ private nonisolated let boosteroidSignalingLog = Logger(subsystem: "org.prismpla
 public enum BoosteroidInputCodec {
     public static func encodeGamepad(_ state: GamepadInputState) -> Data {
         let payload: [String: Any] = [
-            "type": "gamepad",
-            "index": state.controllerIndex,
+            "type": "controller",
+            "action": "state",
+            "id": state.controllerIndex,
             "buttons": state.buttons.rawValue,
             "lt": Double(state.leftTrigger),
             "rt": Double(state.rightTrigger),
-            "lx": Double(state.leftStickX),
-            "ly": Double(state.leftStickY),
-            "rx": Double(state.rightStickX),
-            "ry": Double(state.rightStickY),
+            "lx": Int(state.leftStickX * 32767.0),
+            "ly": Int(state.leftStickY * 32767.0),
+            "rx": Int(state.rightStickX * 32767.0),
+            "ry": Int(state.rightStickY * 32767.0),
+        ]
+        return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+    }
+
+    public static func encodeControllerConnected(id: Int, name: String) -> Data {
+        let payload: [String: Any] = [
+            "type": "controller",
+            "action": "connected",
+            "id": id,
+            "name": name,
         ]
         return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
     }
@@ -59,8 +70,9 @@ public enum BoosteroidInputCodec {
     }
 }
 
-/// Manages Boosteroid gateway WebSocket keep-alive + HTTP WebRTC signaling (`/api/getIceServers`, `/api/call`, `/api/addIceCandidate`, `/api/getIceCandidate`, `/api/hangup`).
+/// Manages Boosteroid gateway WebSocket + OpenStroid HTTP signaling (`/api/getIceServers`, `/api/call?peerid=&sessionId=`, etc.).
 public final nonisolated class BoosteroidWebRTCClient: NSObject, @unchecked Sendable {
+    public let peerID = UUID().uuidString.lowercased()
     private let details: BoosteroidSessionDetails
     private let urlSession: URLSession
     private var socket: URLSessionWebSocketTask?
@@ -90,7 +102,7 @@ public final nonisolated class BoosteroidWebRTCClient: NSObject, @unchecked Send
     }
 
     public func fetchIceServers() async -> [LKRTCIceServer] {
-        guard let url = URL(string: "\(gatewayBaseURL.absoluteString)/api/getIceServers?\(details.query)") else {
+        guard let url = URL(string: "\(gatewayBaseURL.absoluteString)/api/getIceServers?sessionId=\(encoded(details.sessionId))") else {
             return [LKRTCIceServer(urlStrings: ["stun:stun.l.google.com:19302"])]
         }
         var request = URLRequest(url: url)
@@ -119,7 +131,7 @@ public final nonisolated class BoosteroidWebRTCClient: NSObject, @unchecked Send
     }
 
     public func sendOfferAndGetAnswer(offerSDP: String) async throws -> String {
-        guard let url = URL(string: "\(gatewayBaseURL.absoluteString)/api/call") else {
+        guard let url = URL(string: "\(gatewayBaseURL.absoluteString)/api/call?peerid=\(encoded(peerID))&sessionId=\(encoded(details.sessionId))") else {
             throw ProviderError.networkError("Invalid Boosteroid gateway URL.")
         }
         var request = URLRequest(url: url)
@@ -128,7 +140,6 @@ public final nonisolated class BoosteroidWebRTCClient: NSObject, @unchecked Send
             request.setValue(v, forHTTPHeaderField: k)
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "sessionId": details.sessionId,
             "sdp": offerSDP,
             "type": "offer",
         ])
@@ -137,7 +148,9 @@ public final nonisolated class BoosteroidWebRTCClient: NSObject, @unchecked Send
             throw ProviderError.sessionFailed("Boosteroid /api/call rejected offer.")
         }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let answerSDP = (root["sdp"] as? String) ?? ((root["data"] as? [String: Any])?["sdp"] as? String)
+              let answerSDP = (root["sdp"] as? String)
+              ?? ((root["answer"] as? [String: Any])?["sdp"] as? String)
+              ?? ((root["data"] as? [String: Any])?["sdp"] as? String)
         else {
             throw ProviderError.sessionFailed("Boosteroid /api/call did not return an SDP answer.")
         }
@@ -145,14 +158,13 @@ public final nonisolated class BoosteroidWebRTCClient: NSObject, @unchecked Send
     }
 
     public func addLocalIceCandidate(_ candidate: LKRTCIceCandidate) async {
-        guard let url = URL(string: "\(gatewayBaseURL.absoluteString)/api/addIceCandidate") else { return }
+        guard let url = URL(string: "\(gatewayBaseURL.absoluteString)/api/addIceCandidate?peerid=\(encoded(peerID))&sessionId=\(encoded(details.sessionId))") else { return }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         for (k, v) in BoosteroidClient.defaultHeaders(accessToken: details.callToken) {
             request.setValue(v, forHTTPHeaderField: k)
         }
         request.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "sessionId": details.sessionId,
             "candidate": candidate.sdp,
             "sdpMid": candidate.sdpMid ?? "0",
             "sdpMLineIndex": candidate.sdpMLineIndex,
@@ -161,7 +173,7 @@ public final nonisolated class BoosteroidWebRTCClient: NSObject, @unchecked Send
     }
 
     public func fetchRemoteIceCandidates() async -> [LKRTCIceCandidate] {
-        guard let url = URL(string: "\(gatewayBaseURL.absoluteString)/api/getIceCandidate?sessionId=\(details.sessionId)") else {
+        guard let url = URL(string: "\(gatewayBaseURL.absoluteString)/api/getIceCandidate?peerid=\(encoded(peerID))&sessionId=\(encoded(details.sessionId))") else {
             return []
         }
         var request = URLRequest(url: url)
@@ -170,7 +182,7 @@ public final nonisolated class BoosteroidWebRTCClient: NSObject, @unchecked Send
         }
         guard let (data, _) = try? await urlSession.data(for: request),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rows = root["candidates"] as? [[String: Any]]
+              let rows = (root["candidates"] as? [[String: Any]]) ?? (root["data"] as? [[String: Any]])
         else { return [] }
         return rows.compactMap { row in
             guard let sdp = row["candidate"] as? String else { return nil }
@@ -184,14 +196,17 @@ public final nonisolated class BoosteroidWebRTCClient: NSObject, @unchecked Send
         isConnectedLock.withLock { $0 = false }
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
-        guard let url = URL(string: "\(gatewayBaseURL.absoluteString)/api/hangup") else { return }
+        guard let url = URL(string: "\(gatewayBaseURL.absoluteString)/api/hangup?peerid=\(encoded(peerID))&sessionId=\(encoded(details.sessionId))") else { return }
         var request = URLRequest(url: url)
-        request.httpMethod = "POST"
+        request.httpMethod = "GET"
         for (k, v) in BoosteroidClient.defaultHeaders(accessToken: details.callToken) {
             request.setValue(v, forHTTPHeaderField: k)
         }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["sessionId": details.sessionId])
         _ = try? await urlSession.data(for: request)
+    }
+
+    private func encoded(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
     }
 
     private func receiveLoop(task: URLSessionWebSocketTask) {

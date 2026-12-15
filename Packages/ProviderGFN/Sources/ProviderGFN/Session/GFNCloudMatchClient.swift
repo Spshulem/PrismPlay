@@ -30,6 +30,30 @@ public nonisolated func gfnStandardHeaders(
     return h
 }
 
+public nonisolated struct GFNServerZone: Identifiable, Hashable, Codable, Sendable {
+    public let name: String
+    public let address: String
+
+    public var id: String { name }
+
+    public init(name: String, address: String) {
+        self.name = name
+        self.address = address.hasSuffix("/") ? address : "\(address)/"
+    }
+}
+
+public nonisolated struct GFNServerInfo: Equatable, Sendable {
+    public let regions: [GFNServerZone]
+    public let localRegionName: String?
+    public let vpcId: String?
+
+    public init(regions: [GFNServerZone], localRegionName: String?, vpcId: String?) {
+        self.regions = regions
+        self.localRegionName = localRegionName
+        self.vpcId = vpcId
+    }
+}
+
 public nonisolated struct GFNIceServerConfig: Equatable, Sendable {
     public let urls: [String]
     public let username: String?
@@ -42,6 +66,7 @@ public nonisolated struct GFNSessionAllocation: Equatable, Sendable {
     public let streamingBaseURL: String
     public let serverIP: String
     public let signalingURL: String
+    public let rtspsEndpoints: [String]
     public let gpuType: String?
     public let queuePosition: Int?
     public let iceServers: [GFNIceServerConfig]
@@ -81,14 +106,27 @@ public actor GFNGamesClient {
     }
     """
 
-    public func fetchCatalog(token: String, query: String?) async throws -> [CatalogItem] {
+    public func fetchCatalog(
+        token: String,
+        streamingBaseURL: String = GFNEndpoints.defaultStreamingURL,
+        vpcId: String? = nil,
+        query: String?
+    ) async throws -> [CatalogItem] {
         let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isSearch = !trimmed.isEmpty
+        let resolvedVpc: String
+        if let explicit = vpcId, !explicit.isEmpty {
+            resolvedVpc = explicit
+        } else {
+            let serverInfo = try? await GFNCloudMatchClient(session: session).fetchServerInfo(baseURL: streamingBaseURL, token: token)
+            resolvedVpc = serverInfo?.vpcId ?? "GFN-PC"
+        }
+
         var variables: [String: Any] = [
-            "vpcId": "GFN-PC",
+            "vpcId": resolvedVpc,
             "locale": "en_US",
             "sortString": "POPULARITY_DESC",
-            "fetchCount": 60,
+            "fetchCount": 80,
             "cursor": "",
             "filters": [:] as [String: Any],
         ]
@@ -102,16 +140,61 @@ public actor GFNGamesClient {
         var req = URLRequest(url: URL(string: GFNEndpoints.graphqlEndpoint)!)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("GFNJWT \(token)", forHTTPHeaderField: "Authorization")
         req.setValue(GFNEndpoints.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(GFNEndpoints.gfnClientID, forHTTPHeaderField: "nv-client-id")
+        req.setValue(GFNEndpoints.webOrigin, forHTTPHeaderField: "Origin")
+        req.setValue(GFNEndpoints.webReferer, forHTTPHeaderField: "Referer")
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
+        if let (data, resp) = try? await session.data(for: req),
+           (resp as? HTTPURLResponse)?.statusCode == 200
+        {
+            let parsed = Self.parseGraphQLCatalog(from: data)
+            if !parsed.isEmpty {
+                return parsed
+            }
+        }
+
+        // Fallback to NVIDIA public catalog endpoint if GraphQL fails or returns empty
+        return try await fetchPublicCatalogFallback(query: trimmed)
+    }
+
+    private func fetchPublicCatalogFallback(query: String) async throws -> [CatalogItem] {
+        var req = URLRequest(url: URL(string: GFNEndpoints.publicCatalogEndpoint)!)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(GFNEndpoints.userAgent, forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await session.data(for: req)
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
             throw ProviderError.networkError("Catalog request failed (HTTP \((resp as? HTTPURLResponse)?.statusCode ?? -1)).")
         }
+        struct PublicGame: Decodable {
+            let id: Int?
+            let title: String?
+            let store: String?
+            let genres: [String]?
+        }
+        let raw = (try? JSONDecoder().decode([PublicGame].self, from: data)) ?? []
+        let filtered: [PublicGame] = query.isEmpty ? Array(raw.prefix(120)) : raw.filter {
+            ($0.title ?? "").localizedCaseInsensitiveContains(query)
+        }.prefix(120).map { $0 }
+        return filtered.compactMap { entry in
+            guard let id = entry.id, let title = entry.title else { return nil }
+            return CatalogItem(
+                id: String(id),
+                providerID: .geforceNow,
+                title: title,
+                subtitle: entry.store ?? entry.genres?.first ?? "Cloud PC",
+                storefront: entry.store,
+                supportsHDR: true,
+                supports120Hz: true,
+                metadata: ["launchAppId": String(id)]
+            )
+        }
+    }
 
+    public static func parseGraphQLCatalog(from data: Data) -> [CatalogItem] {
         struct GraphQLResp: Decodable {
             struct AppsData: Decodable {
                 struct Apps: Decodable {
@@ -136,11 +219,13 @@ public actor GFNGamesClient {
             let data: AppsData?
         }
 
-        let decoded = try JSONDecoder().decode(GraphQLResp.self, from: data)
-        let items = decoded.data?.apps?.items ?? []
+        let decoded = try? JSONDecoder().decode(GraphQLResp.self, from: data)
+        let items = decoded?.data?.apps?.items ?? []
         return items.compactMap { entry in
             guard let id = entry.id, let title = entry.title else { return nil }
-            let store = entry.variants?.first?.appStore
+            let primaryVariant = entry.variants?.first
+            let store = primaryVariant?.appStore
+            let launchAppId = primaryVariant?.id ?? id
             let art = (entry.images?.GAME_BOX_ART ?? entry.images?.HERO_IMAGE).flatMap(URL.init(string:))
             return CatalogItem(
                 id: id,
@@ -150,7 +235,8 @@ public actor GFNGamesClient {
                 artworkURL: art,
                 storefront: store,
                 supportsHDR: true,
-                supports120Hz: true
+                supports120Hz: true,
+                metadata: ["launchAppId": launchAppId]
             )
         }
     }
@@ -161,6 +247,67 @@ public actor GFNCloudMatchClient {
 
     public init(session: URLSession = .shared) {
         self.session = session
+    }
+
+    public func fetchServerInfo(baseURL: String, token: String) async throws -> GFNServerInfo {
+        let base = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        guard let url = URL(string: "\(base)/v2/serverInfo") else {
+            throw ProviderError.networkError("Invalid CloudMatch serverInfo URL.")
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 15
+        for (k, v) in gfnStandardHeaders(
+            token: token,
+            clientId: UUID().uuidString,
+            deviceId: GFNAuthClient.stableDeviceId(),
+            includeOrigin: false
+        ) {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        let (data, resp) = try await session.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+            throw ProviderError.networkError("serverInfo HTTP \((resp as? HTTPURLResponse)?.statusCode ?? -1)")
+        }
+        return Self.parseServerInfo(from: data)
+    }
+
+    public static func parseServerInfo(from data: Data) -> GFNServerInfo {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return GFNServerInfo(regions: [], localRegionName: nil, vpcId: nil)
+        }
+        let vpcId = root["vpcId"] as? String
+        let meta = root["metaData"] as? [[String: Any]] ?? []
+        var metaMap: [String: String] = [:]
+        for item in meta {
+            if let k = item["key"] as? String, let v = item["value"] as? String {
+                metaMap[k] = v
+            }
+        }
+        let regionCSV = metaMap["gfn-regions"] ?? ""
+        let localRegion = metaMap["local-region"]
+        let regions: [GFNServerZone] = regionCSV
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .compactMap { name in
+                guard !name.isEmpty, let address = metaMap[name], !address.isEmpty else { return nil }
+                return GFNServerZone(name: name, address: address)
+            }
+        return GFNServerInfo(regions: regions, localRegionName: localRegion, vpcId: vpcId)
+    }
+
+    public func fetchActiveSessions(streamingBaseURL: String, token: String) async -> [String] {
+        let base = streamingBaseURL.hasSuffix("/") ? String(streamingBaseURL.dropLast()) : streamingBaseURL
+        guard let url = URL(string: "\(base)/v2/session") else { return [] }
+        var req = URLRequest(url: url)
+        for (k, v) in gfnStandardHeaders(token: token, clientId: UUID().uuidString, deviceId: GFNAuthClient.stableDeviceId(), includeOrigin: false) {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sessions = root["sessions"] as? [[String: Any]]
+        else { return [] }
+        return sessions.compactMap { $0["sessionId"] as? String }
     }
 
     public func createSession(
@@ -225,7 +372,7 @@ public actor GFNCloudMatchClient {
                 "metaData": [
                     ["key": "SubSessionId", "value": UUID().uuidString],
                     ["key": "wssignaling", "value": "1"],
-                    ["key": "GSStreamerType", "value": "WebRTC"],
+                    ["key": "GSStreamerType", "value": quality.transportPreference == .directLowLatency ? "NVST" : "WebRTC"],
                     ["key": "networkType", "value": "Unknown"],
                     ["key": "ClientImeSupport", "value": "0"],
                     ["key": "clientPhysicalResolution", "value": "{\"horizontalPixels\":\(dims.width),\"verticalPixels\":\(dims.height)}"],
@@ -238,7 +385,7 @@ public actor GFNCloudMatchClient {
                 "clientTimezoneOffset": TimeZone.current.secondsFromGMT() * 1000,
                 "enhancedStreamMode": 1,
                 "appLaunchMode": 1,
-                "secureRTSPSupported": false,
+                "secureRTSPSupported": true,
                 "partnerCustomData": "",
                 "accountLinked": true,
                 "enablePersistingInGameSettings": true,
@@ -320,6 +467,7 @@ public actor GFNCloudMatchClient {
         let ctrlInfo = sessionObj["sessionControlInfo"] as? [String: Any]
 
         let serverIP = extractIP(sigConn?["ip"]) ?? extractIP(ctrlInfo?["ip"]) ?? ""
+        let rtspsEndpoints = Self.extractRTSPSEndpoints(connections: connections, fallbackHost: serverIP)
         let resourcePath = sigConn?["resourcePath"] as? String ?? "/nvst/"
         let signalingURL: String = if resourcePath.hasPrefix("wss://") {
             resourcePath
@@ -363,6 +511,7 @@ public actor GFNCloudMatchClient {
             streamingBaseURL: base,
             serverIP: serverIP,
             signalingURL: signalingURL,
+            rtspsEndpoints: rtspsEndpoints,
             gpuType: sessionObj["gpuType"] as? String,
             queuePosition: queuePos,
             iceServers: iceConfigs,
@@ -370,6 +519,32 @@ public actor GFNCloudMatchClient {
             clientID: clientID,
             deviceID: deviceID
         )
+    }
+
+    private static func extractRTSPSEndpoints(connections: [[String: Any]], fallbackHost: String) -> [String] {
+        var controlTagged: [String] = []
+        var fallback: [String] = []
+        var seen = Set<String>()
+        for entry in connections {
+            guard let host = entry["ip"] as? String, !host.isEmpty, host != "0.0.0.0" else { continue }
+            let port = (entry["port"] as? Int) ?? 322
+            guard port > 0, port < 65536 else { continue }
+            let endpoint = "rtsps://\(host):\(port)"
+            guard seen.insert(endpoint).inserted else { continue }
+            if port == 322 {
+                controlTagged.append(endpoint)
+            } else {
+                fallback.append(endpoint)
+            }
+        }
+        var ordered = controlTagged + fallback
+        if !fallbackHost.isEmpty {
+            let assumed = "rtsps://\(fallbackHost):322"
+            if seen.insert(assumed).inserted {
+                ordered.append(assumed)
+            }
+        }
+        return ordered
     }
 
     private func extractIP(_ raw: Any?) -> String? {

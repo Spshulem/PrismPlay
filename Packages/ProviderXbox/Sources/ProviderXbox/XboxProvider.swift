@@ -18,6 +18,7 @@ public final class XboxProvider: NSObject, StreamingProvider, @unchecked Sendabl
     private let isRemotePlay: Bool
     private let authClient: XboxAuthClient
     private let gssvClient = XboxGSSVClient()
+    private let statsPoller = PrismRTCStatsPoller()
 
     private var activeSessionURL: URL?
     private var activeContext: XboxStreamingSessionContext?
@@ -161,6 +162,7 @@ public final class XboxProvider: NSObject, StreamingProvider, @unchecked Sendabl
     }
 
     public func stopSession() async {
+        statsPoller.stop()
         keepAliveTask?.cancel()
         keepAliveTask = nil
         if let src = activeInputSource, let id = gamepadHandlerID {
@@ -204,6 +206,11 @@ public final class XboxProvider: NSObject, StreamingProvider, @unchecked Sendabl
             throw ProviderError.sessionFailed("Unable to create WebRTC peer connection.")
         }
         peerConnection = pc
+        if let sink = activeVideoSink {
+            statsPoller.start(peerConnection: pc, sink: sink) { [weak self] metrics in
+                self?.latestMetrics = metrics
+            }
+        }
 
         let audioInit = LKRTCRtpTransceiverInit()
         audioInit.direction = .sendRecv

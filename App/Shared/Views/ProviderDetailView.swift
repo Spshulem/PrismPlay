@@ -1,4 +1,5 @@
 import PrismCore
+import ProviderGFN
 import SwiftUI
 
 public struct ProviderDetailView: View {
@@ -50,9 +51,15 @@ public struct ProviderDetailView: View {
         }
     }
 
+    private func providerIDBinding(for gfn: GFNProvider) -> Binding<GFNLoginProvider> {
+        Binding(
+            get: { gfn.selectedLoginProvider },
+            set: { gfn.selectedLoginProvider = $0 }
+        )
+    }
+
     @ViewBuilder
     private func content(_ provider: any StreamingProvider) -> some View {
-        let d = provider.descriptor
         let hostManager = provider as? any HostManagementCapability
         let hasReadyTargets = provider.authState.isSignedIn || (hostManager?.knownHosts.isEmpty == false)
 
@@ -60,9 +67,11 @@ public struct ProviderDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 headerCard(provider, hostManager: hostManager)
 
-                if d.maturity == .roadmapStub {
-                    roadmapCard(provider)
-                } else if !hasReadyTargets {
+                if let gfn = provider as? GFNProvider {
+                    gfnOptionsStrip(gfn)
+                }
+
+                if !hasReadyTargets {
                     signedOutPrompt(provider, hostManager: hostManager)
                 } else {
                     catalogSection(provider)
@@ -70,6 +79,33 @@ public struct ProviderDetailView: View {
             }
             .padding()
         }
+    }
+
+    @ViewBuilder
+    private func gfnOptionsStrip(_ gfn: GFNProvider) -> some View {
+        HStack(spacing: 12) {
+            if !gfn.authState.isSignedIn, !gfn.availableLoginProviders.isEmpty {
+                Picker("Login Partner", selection: providerIDBinding(for: gfn)) {
+                    ForEach(gfn.availableLoginProviders) { partner in
+                        Text(partner.displayName).tag(partner)
+                    }
+                }
+            }
+            if gfn.authState.isSignedIn, !gfn.availableServerZones.isEmpty {
+                Picker("Server Zone", selection: Binding(
+                    get: { gfn.selectedServerZone },
+                    set: { gfn.selectedServerZone = $0 }
+                )) {
+                    Text("Auto").tag(GFNServerZone?.none)
+                    ForEach(gfn.availableServerZones) { zone in
+                        Text(zone.name).tag(Optional(zone))
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .prismGlassCard(cornerRadius: 14)
     }
 
     private func headerCard(_ provider: any StreamingProvider, hostManager: (any HostManagementCapability)?) -> some View {
@@ -158,22 +194,6 @@ public struct ProviderDetailView: View {
                 }
             }
         }
-    }
-
-    private func roadmapCard(_ provider: any StreamingProvider) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("\(provider.descriptor.roadmapMilestone ?? "Upcoming") — Clean-Room MIT/Apache Blueprint", systemImage: "hammer.circle")
-                .font(.headline)
-            Text("This provider module is cleanly isolated under PrismCore's StreamingProvider protocol so PrismPlay remains App Store license-compliant.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Button("Test Shared 5K/120Hz HDR Metal Pipeline Now") {
-                model.startSelfTest()
-            }
-            .prismProminentGlassButton()
-        }
-        .padding(16)
-        .prismGlassCard(cornerRadius: 16)
     }
 
     private func signedOutPrompt(_ provider: any StreamingProvider, hostManager: (any HostManagementCapability)?) -> some View {

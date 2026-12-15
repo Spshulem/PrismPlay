@@ -17,10 +17,7 @@ public struct HomeHubView: View {
             VStack(alignment: .leading, spacing: 24) {
                 heroBanner
                 capabilitiesStrip
-                providerGridSection(title: "Active Streaming Engines", providers: model.registry.readyProviders)
-                if !model.registry.roadmapProviders.isEmpty {
-                    providerGridSection(title: "Clean-Room Roadmap", providers: model.registry.roadmapProviders)
-                }
+                providerGridSection(title: "Streaming Engines", providers: model.registry.providers)
             }
             .padding()
         }
@@ -167,7 +164,7 @@ public struct HomeHubView: View {
                 Circle()
                     .fill(provider.authState.isSignedIn ? .green : .secondary.opacity(0.4))
                     .frame(width: 8, height: 8)
-                Text(d.maturity == .ready ? provider.authState.statusLabel : (d.roadmapMilestone ?? "Roadmap"))
+                Text(provider.authState.statusLabel)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()

@@ -12,6 +12,9 @@ struct ProviderPlayStationTests {
         #expect(probeText.contains("SRCH * HTTP/1.1"))
         #expect(probeText.contains("00030010"))
 
+        let ps4Probe = String(data: PSNAuthAndDiscoveryClient.buildDiscoveryProbePacket(isPS5: false), encoding: .utf8) ?? ""
+        #expect(ps4Probe.contains("00020020"))
+
         let wakeup = PSNAuthAndDiscoveryClient.buildWakeupPacket(credentialID: "123456", isPS5: true)
         let wakeupText = String(data: wakeup, encoding: .utf8) ?? ""
         #expect(wakeupText.contains("WAKEUP * HTTP/1.1"))

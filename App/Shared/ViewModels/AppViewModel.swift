@@ -95,6 +95,10 @@ public final class AppViewModel {
         }
     }
 
+    public var gfnProvider: GFNProvider? {
+        registry.provider(for: .geforceNow) as? GFNProvider
+    }
+
     public func bootstrap() async {
         hardwareCapabilities = HardwareVideoCapabilities.detect()
         await registry.restoreAllSessions()
@@ -191,6 +195,19 @@ public final class AppViewModel {
         guard let provider = registry.provider(for: providerID) as? any HostManagementCapability else { return }
         await provider.removeHost(hostID: hostID)
         await refreshCatalog(for: providerID)
+    }
+
+    public func wakeHost(for providerID: ProviderID, host: ManualHostEntry) async {
+        lastErrorMessage = nil
+        do {
+            if let moonlight = registry.provider(for: providerID) as? MoonlightProvider {
+                try await moonlight.wakeHost(hostID: host.id)
+            } else if let psRemote = registry.provider(for: providerID) as? PlayStationRemoteProvider {
+                await psRemote.wakeConsole(address: host.hostAddress)
+            }
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
     }
 
     public func refreshCatalog(for providerID: ProviderID) async {

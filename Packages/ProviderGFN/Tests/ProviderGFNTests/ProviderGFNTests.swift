@@ -87,4 +87,31 @@ struct ProviderGFNTests {
         #expect(header?.payloadOffset == 32)
         packet.removeAll()
     }
+
+    @Test("GFN OAuth loopback bridge binds allowlisted port and authorize URL carries Starfleet params")
+    func gfnLoopbackAndAuthorizeURL() async throws {
+        let pkce = GFNPKCEChallenge.generate()
+        let loopback = GFNOAuthLoopbackBridge()
+        let bound = try loopback.start(expectedState: pkce.state)
+        defer { loopback.stop() }
+
+        #expect(GFNOAuthLoopbackBridge.allowlistedPorts.contains(bound.port))
+        #expect(bound.redirectURI == "http://localhost:\(bound.port)")
+
+        let authClient = GFNAuthClient()
+        let authURL = await authClient.buildAuthorizeURL(redirectURI: bound.redirectURI, pkce: pkce)
+        let urlString = authURL?.absoluteString ?? ""
+        #expect(urlString.contains("ui_locales=en_US"))
+        #expect(urlString.contains("prompt=select_account"))
+        #expect(urlString.contains("redirect_uri=http://localhost:\(bound.port)"))
+
+        #expect(NVSTRtspClient.defaultControlPort == 322)
+        let upgrade = String(
+            data: NVSTRtspClient.buildPocoUpgradeRequest(host: "1.2.3.4", port: 322, sessionId: "sess-1", secKey: "key=="),
+            encoding: .utf8
+        ) ?? ""
+        #expect(upgrade.contains("GET /rtsp HTTP/1.1"))
+        #expect(upgrade.contains("Content-Length: 0"))
+        #expect(upgrade.contains("x-nv-sessionid: sess-1"))
+    }
 }

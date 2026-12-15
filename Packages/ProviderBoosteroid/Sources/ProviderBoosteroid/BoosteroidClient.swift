@@ -42,10 +42,11 @@ public struct BoosteroidSessionDetails: Codable, Sendable, Equatable {
     }
 }
 
-/// Clean Apache-2.0-compatible Swift implementation of Boosteroid TV/Web API & QR auth flow.
+/// Clean Apache-2.0 Swift implementation of Boosteroid AndroidTV/Web QR sync, catalog, and session control.
 public actor BoosteroidClient {
     public static let baseURL = URL(string: "https://cloud.boosteroid.com")!
-    public static let androidTVUserAgent = "BoosteroidAndroidTVClient tv.1.2.9; Android 14"
+    public static let androidTVUserAgent = "BoosteroidAndroidTVClient tv.1.2.9; Android 14; PrismPlay"
+    public static let androidTVClientID = 6
     private static let keychainKey = "provider.boosteroid.tokens"
 
     private let urlSession: URLSession
@@ -62,6 +63,8 @@ public actor BoosteroidClient {
     public static func defaultHeaders(accessToken: String? = nil) -> [String: String] {
         var headers: [String: String] = [
             "User-Agent": androidTVUserAgent,
+            "Device-Name": "PrismPlayDevice PrismPlay 14",
+            "Device-Uniq-Id": "",
             "Accept": "application/json",
             "Content-Type": "application/json",
             "Cookie": "boosteroid_entrypoint_source=1;boosteroid_entrypoint_page=1",
@@ -79,6 +82,13 @@ public actor BoosteroidClient {
         return comps.url ?? baseURL
     }
 
+    public static func qrSyncPayload(authCode: String) -> [String: Any] {
+        [
+            "auth-code": authCode,
+            "clientId": androidTVClientID,
+        ]
+    }
+
     public func loadSavedTokens() -> BoosteroidSessionTokens? {
         try? keychain.loadCodable(BoosteroidSessionTokens.self, account: Self.keychainKey)
     }
@@ -91,42 +101,36 @@ public actor BoosteroidClient {
         try? keychain.delete(account: Self.keychainKey)
     }
 
+    /// Generates a client-side lowercase UUID `auth-code` (per `OpenStroid` `qrLogin.ts`)
+    /// so the user can approve it on `validationURL` while the client polls `/api/v1/auth/login/qr-code/sync`.
     public func syncQRCodeLogin() async throws -> DeviceCodePromptInfo {
-        let req = makeRequest(path: "/api/v1/auth/login/qr-code/sync", method: "POST", body: ["device": "AppleTV"])
-        let (data, response) = try await urlSession.data(for: req)
-        try validateHTTP(response, data: data)
-
-        let payload = try decodeFlexibleJSON(data)
-        let authCode = payload["authCode"] as? String
-            ?? payload["auth-code"] as? String
-            ?? payload["code"] as? String
-            ?? String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).uppercased())
-        let expiresIn = (payload["expiresIn"] as? Double) ?? 300
-        let validationURL = Self.buildQRValidationURL(authCode: String(authCode))
-
+        let authCode = UUID().uuidString.lowercased()
+        let validationURL = Self.buildQRValidationURL(authCode: authCode)
         return DeviceCodePromptInfo(
-            id: String(authCode),
+            id: authCode,
             providerID: .boosteroid,
-            userCode: String(authCode),
+            userCode: authCode.prefix(8).uppercased() + "…",
             verificationURL: validationURL,
             verificationURLComplete: validationURL,
-            expiresAt: Date().addingTimeInterval(expiresIn)
+            expiresAt: Date().addingTimeInterval(300),
+            detailText: "Scan the QR code or open the link below to approve this device in your Boosteroid account."
         )
     }
 
     public func pollQRCodeLogin(prompt: DeviceCodePromptInfo) async throws -> BoosteroidSessionTokens {
         let deadline = prompt.expiresAt
-        let pollBody: [String: Any] = ["authCode": prompt.id]
+        let pollBody = Self.qrSyncPayload(authCode: prompt.id)
         while Date() < deadline {
             try Task.checkCancellation()
             let req = makeRequest(path: "/api/v1/auth/login/qr-code/sync", method: "POST", body: pollBody)
-            let (data, response) = try await urlSession.data(for: req)
-            if let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode),
+            if let (data, response) = try? await urlSession.data(for: req),
+               let http = response as? HTTPURLResponse,
+               (200 ..< 300).contains(http.statusCode),
                let parsed = Self.parseTokens(from: data)
             {
                 return parsed
             }
-            try await Task.sleep(for: .seconds(2.5))
+            try await Task.sleep(for: .seconds(3.0))
         }
         throw ProviderError.sessionFailed("Boosteroid QR login expired before approval.")
     }
@@ -134,15 +138,26 @@ public actor BoosteroidClient {
     public static func parseTokens(from data: Data) -> BoosteroidSessionTokens? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let container = (root["data"] as? [String: Any]) ?? root
-        guard let access = (container["accessToken"] as? String) ?? (container["token"] as? String),
-              !access.isEmpty
+        guard let access = (container["access_token"] as? String)
+            ?? (container["accessToken"] as? String)
+            ?? (container["token"] as? String),
+            !access.isEmpty
         else { return nil }
-        let refresh = container["refreshToken"] as? String
-        let user = container["user"] as? [String: Any]
-        let userID = (user?["id"] as? CustomStringConvertible)?.description ?? (container["userId"] as? String) ?? "boosteroid-user"
-        let accountName = (user?["email"] as? String) ?? (user?["username"] as? String) ?? "Boosteroid Member"
+
+        let refresh = (container["refresh_token"] as? String) ?? (container["refreshToken"] as? String)
+        let user = (container["user"] as? [String: Any]) ?? (container["user_data"] as? [String: Any])
+        let jwtClaims = decodeJWTClaims(access)
+        let userID = (user?["id"] as? CustomStringConvertible)?.description
+            ?? (jwtClaims?["sub"] as? CustomStringConvertible)?.description
+            ?? (container["userId"] as? String)
+            ?? "boosteroid-user"
+        let accountName = (user?["email"] as? String)
+            ?? (user?["username"] as? String)
+            ?? (jwtClaims?["email"] as? String)
+            ?? (jwtClaims?["name"] as? String)
+            ?? "Boosteroid Member"
         let tier = (user?["tariff"] as? String) ?? (container["subscription"] as? String) ?? "Ultra 4K"
-        let ttl = (container["expiresIn"] as? TimeInterval) ?? 86_400
+        let ttl = (container["expires_in"] as? TimeInterval) ?? (container["expiresIn"] as? TimeInterval) ?? 86_400
         return BoosteroidSessionTokens(
             accessToken: access,
             refreshToken: refresh,
@@ -151,6 +166,15 @@ public actor BoosteroidClient {
             subscriptionTier: tier,
             expiresAt: Date().addingTimeInterval(ttl)
         )
+    }
+
+    private static func decodeJWTClaims(_ token: String) -> [String: Any]? {
+        let parts = token.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var b64 = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
     public func fetchGateways(accessToken: String) async throws -> [BoosteroidGateway] {
@@ -276,8 +300,6 @@ public actor BoosteroidClient {
         )
         _ = try? await urlSession.data(for: req)
     }
-
-    // MARK: - Helpers
 
     private func makeRequest(
         path: String,

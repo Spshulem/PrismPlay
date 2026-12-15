@@ -62,4 +62,12 @@ struct ProviderMoonlightTests {
         let key = MoonlightInputPacket.encodeKeyboard(KeyboardInputEvent(hidUsageCode: 0x04, isDown: true, shift: true))
         #expect(key.count == 5)
     }
+
+    @Test("MoonlightHostClient builds 102-byte Wake-on-LAN magic packet")
+    func wakeOnLANMagicPacket() {
+        let packet = MoonlightHostClient.buildWakeOnLANPacket(macAddress: "AA:BB:CC:DD:EE:FF")
+        #expect(packet?.count == 102)
+        #expect(packet?.prefix(6) == Data(repeating: 0xFF, count: 6))
+        #expect(MoonlightHostClient.buildWakeOnLANPacket(macAddress: "invalid") == nil)
+    }
 }

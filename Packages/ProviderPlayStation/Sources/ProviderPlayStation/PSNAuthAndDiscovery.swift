@@ -1,6 +1,6 @@
 import CryptoKit
+import Darwin
 import Foundation
-import Network
 import PrismCore
 
 public struct PSNSessionTokens: Codable, Sendable, Equatable {
@@ -25,11 +25,14 @@ public struct DiscoveredPlayStationConsole: Equatable, Sendable {
     public let isStandby: Bool
 }
 
-/// Clean-room MIT PSN PKCE OAuth, UDP PS4/PS5 console discovery (`SRCH` / `WAKEUP`), and PIN registration.
+/// Clean-room MIT PSN PKCE OAuth, POSIX BSD UDP broadcast console discovery (`9302` PS5 / `987` PS4)
+/// reading the true console IP via `recvfrom`, `WAKEUP`, and 8-digit PIN registration.
 public actor PSNAuthAndDiscoveryClient {
     public static let authorizeBaseURL = URL(string: "https://ca.account.sony.com/api/authz/v3/oauth/authorize")!
     public static let tokenEndpointURL = URL(string: "https://ca.account.sony.com/api/authz/v3/oauth/token")!
+    public static let profileURL = URL(string: "https://m.np.playstation.com/api/userProfile/v1/internal/users/me/profiles")!
     public static let clientID = "09515159-7237-4370-9b40-3806e67c0891"
+    public static let basicAuthHeader = "Basic MDk1MTUxNTktNzIzNy00MzcwLTliNDAtMzgwNmU2N2MwODkxOnVjUGprYTV0bnRCMktxc1A="
     public static let redirectURI = "com.scee.psxandroid.scecompcall://redirect"
 
     private static let tokensKey = "provider.playstation.tokens"
@@ -130,6 +133,7 @@ public actor PSNAuthAndDiscoveryClient {
         var req = URLRequest(url: Self.tokenEndpointURL)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue(Self.basicAuthHeader, forHTTPHeaderField: "Authorization")
         var bodyComps = URLComponents()
         bodyComps.queryItems = [
             URLQueryItem(name: "code", value: code),
@@ -145,52 +149,75 @@ public actor PSNAuthAndDiscoveryClient {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let access = json["access_token"] as? String
         else {
-            throw ProviderError.sessionFailed("PSN OAuth code exchange failed.")
+            let errText = String(data: data, encoding: .utf8) ?? ""
+            throw ProviderError.sessionFailed("PSN OAuth code exchange failed: \(errText)")
         }
         let refresh = json["refresh_token"] as? String
         let ttl = (json["expires_in"] as? TimeInterval) ?? 3600
-        let accountID = (json["user_id"] as? String) ?? "psn-user"
+        let profile = await fetchProfile(accessToken: access)
+        let accountID = profile.accountId ?? (json["user_id"] as? String) ?? "psn-user"
+        let onlineID = profile.onlineId ?? "PSN Player"
+
         return PSNSessionTokens(
             accessToken: access,
             refreshToken: refresh,
             accountID: accountID,
-            onlineID: "PSN Player",
+            onlineID: onlineID,
             expiresAt: Date().addingTimeInterval(ttl)
         )
     }
 
-    public func discoverConsoles(timeout: TimeInterval = 1.4) async -> [ManualHostEntry] {
-        // Probe UDP port 9302 (PS5) and 987 (PS4) on broadcast address cleanly.
-        let found = await withCheckedContinuation { continuation in
-            let queue = DispatchQueue(label: "org.prismplay.psn.discovery")
-            let collector = PSNConsoleCollector()
-            let conn = NWConnection(host: "255.255.255.255", port: 9302, using: .udp)
-            conn.stateUpdateHandler = { state in
-                if case .ready = state {
-                    conn.send(content: Self.buildDiscoveryProbePacket(isPS5: true), completion: .idempotent)
-                    conn.receiveMessage { data, _, _, _ in
-                        if let data, let parsed = Self.parseDiscoveryResponse(data, sourceAddress: "255.255.255.255") {
-                            collector.add(
-                                ManualHostEntry(
-                                    id: "psn:\(parsed.hostID)",
-                                    providerID: .playStationRemote,
-                                    name: parsed.name,
-                                    hostAddress: parsed.address,
-                                    port: parsed.port,
-                                    isPaired: false
-                                )
-                            )
-                        }
+    private func fetchProfile(accessToken: String) async -> (onlineId: String?, accountId: String?) {
+        var req = URLRequest(url: Self.profileURL)
+        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, resp) = try? await urlSession.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return (nil, nil) }
+        return (json["onlineId"] as? String, json["accountId"] as? String)
+    }
+
+    /// Broadcasts UDP `SRCH` on both PS5 port `9302` and PS4 port `987` and extracts the true responder LAN IP via `recvfrom`.
+    public func discoverConsoles(timeout: TimeInterval = 1.6) async -> [ManualHostEntry] {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let entries = Self.performBroadcastDiscovery(timeoutSeconds: timeout)
+                continuation.resume(returning: entries)
+            }
+        }
+    }
+
+    public func sendWakeupPacket(address: String, isPS5: Bool = true) {
+        let port: UInt16 = isPS5 ? 9302 : 987
+        let credentialID = loadTokens()?.accountID ?? "0000000000000000"
+        let payload = Self.buildWakeupPacket(credentialID: credentialID, isPS5: isPS5)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fd = socket(AF_INET, SOCK_DGRAM, 0)
+            guard fd >= 0 else { return }
+            defer { close(fd) }
+
+            var broadcastEnable: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &broadcastEnable, socklen_t(MemoryLayout<Int32>.size))
+
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = port.bigEndian
+            if inet_pton(AF_INET, address, &addr.sin_addr) != 1 {
+                addr.sin_addr.s_addr = INADDR_BROADCAST
+            }
+
+            payload.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                withUnsafePointer(to: &addr) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        _ = sendto(fd, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
                     }
                 }
             }
-            conn.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + timeout) {
-                conn.cancel()
-                continuation.resume(returning: collector.snapshot())
-            }
         }
-        return found
     }
 
     public func registerConsole(host: ManualHostEntry, pin: String, accountID: String) async throws -> ManualHostEntry {
@@ -218,23 +245,73 @@ public actor PSNAuthAndDiscoveryClient {
         updated.certificateFingerprint = registFingerprint
         return updated
     }
-}
 
-private final class PSNConsoleCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var entries: [ManualHostEntry] = []
+    private static func performBroadcastDiscovery(timeoutSeconds: TimeInterval) -> [ManualHostEntry] {
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return [] }
+        defer { close(fd) }
 
-    func add(_ item: ManualHostEntry) {
-        lock.lock()
-        defer { lock.unlock() }
-        if !entries.contains(where: { $0.id == item.id }) {
-            entries.append(item)
+        var broadcast: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &broadcast, socklen_t(MemoryLayout<Int32>.size))
+
+        let targets: [(port: UInt16, isPS5: Bool)] = [(9302, true), (987, false)]
+        for target in targets {
+            let probe = buildDiscoveryProbePacket(isPS5: target.isPS5)
+            var bcast = sockaddr_in()
+            bcast.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            bcast.sin_family = sa_family_t(AF_INET)
+            bcast.sin_port = target.port.bigEndian
+            bcast.sin_addr.s_addr = INADDR_BROADCAST
+
+            probe.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                withUnsafePointer(to: &bcast) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        _ = sendto(fd, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+            }
         }
-    }
 
-    func snapshot() -> [ManualHostEntry] {
-        lock.lock()
-        defer { lock.unlock() }
+        var entries: [ManualHostEntry] = []
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        var recvBuf = [UInt8](repeating: 0, count: 4096)
+
+        while Date() < deadline {
+            let remainingMs = max(1, Int32(deadline.timeIntervalSinceNow * 1000))
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&pfd, 1, remainingMs)
+            guard ready > 0, (pfd.revents & Int16(POLLIN)) != 0 else { break }
+
+            var senderAddr = sockaddr_in()
+            var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n = withUnsafeMutablePointer(to: &senderAddr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    recvfrom(fd, &recvBuf, recvBuf.count, 0, sa, &senderLen)
+                }
+            }
+            guard n > 0 else { continue }
+
+            var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            var addrCopy = senderAddr.sin_addr
+            guard inet_ntop(AF_INET, &addrCopy, &ipBuf, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
+            let ipString = ipBuf.withUnsafeBytes { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+            let data = Data(recvBuf.prefix(n))
+
+            if let parsed = parseDiscoveryResponse(data, sourceAddress: ipString) {
+                let entry = ManualHostEntry(
+                    id: "psn:\(parsed.hostID)",
+                    providerID: .playStationRemote,
+                    name: "\(parsed.name) (\(parsed.model))",
+                    hostAddress: parsed.address,
+                    port: parsed.port,
+                    isPaired: false
+                )
+                if !entries.contains(where: { $0.id == entry.id }) {
+                    entries.append(entry)
+                }
+            }
+        }
         return entries
     }
 }

@@ -13,7 +13,7 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         id: .geforceNow,
         displayName: "PC Cloud Stream",
         shortTag: "5K · 120Hz · HDR10",
-        subtitle: "GeForce NOW-compatible WebRTC + VideoToolbox Main10/AV1",
+        subtitle: "GeForce NOW-compatible WebRTC + Direct NVST Main10/AV1",
         sfSymbolName: "bolt.horizontal.icloud",
         accentHex: 0x76B900,
         maturity: .ready,
@@ -30,9 +30,15 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
     @MainActor public private(set) var sessionState: StreamSessionState = .idle
     @MainActor public private(set) var latestMetrics = StreamMetrics()
 
+    @MainActor public private(set) var availableLoginProviders: [GFNLoginProvider] = [.nvidiaDirect]
+    @MainActor public var selectedLoginProvider: GFNLoginProvider = .nvidiaDirect
+    @MainActor public private(set) var availableServerZones: [GFNServerZone] = []
+    @MainActor public var selectedServerZone: GFNServerZone?
+
     private let authClient = GFNAuthClient()
     private let gamesClient = GFNGamesClient()
     private let cloudMatch = GFNCloudMatchClient()
+    private let statsPoller = PrismRTCStatsPoller()
 
     private var activeAllocation: GFNSessionAllocation?
     private var activeToken: String?
@@ -60,42 +66,91 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         super.init()
     }
 
-    public func restoreSession() async {
-        if let saved = await authClient.loadSavedSession() {
+    public func loadLoginProviders() async {
+        if let providers = try? await authClient.fetchLoginProviders(), !providers.isEmpty {
             await MainActor.run {
-                self.authState = .signedIn(accountName: saved.displayName, tier: saved.membershipTier)
+                availableLoginProviders = providers
+                if !providers.contains(where: { $0.idpId == selectedLoginProvider.idpId }) {
+                    selectedLoginProvider = providers[0]
+                }
             }
         }
     }
 
-    public func signInInteractive(authenticate: @escaping InteractiveAuthCallback) async throws {
-        await MainActor.run { authState = .signingIn("Opening web sign-in…") }
-        let pkce = GFNPKCEChallenge.generate()
-        let redirectURI = "http://localhost:8989/callback"
-        guard let url = await authClient.buildAuthorizeURL(redirectURI: redirectURI, pkce: pkce) else {
-            throw ProviderError.sessionFailed("Unable to build OAuth URL.")
-        }
-        do {
-            let callbackURL = try await authenticate(url, "http")
-            guard let comps = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
-                  let code = comps.queryItems?.first(where: { $0.name == "code" })?.value
-            else {
-                throw ProviderError.sessionFailed("Authorization code missing from callback.")
+    public func loadServerZonesIfSignedIn() async {
+        guard let session = try? await authClient.ensureValidSession(),
+              let info = try? await cloudMatch.fetchServerInfo(baseURL: session.streamingBaseURL, token: session.accessToken)
+        else { return }
+        await MainActor.run {
+            availableServerZones = info.regions
+            if selectedServerZone == nil, let local = info.localRegionName {
+                selectedServerZone = info.regions.first { $0.name == local }
             }
-            let tokens = try await authClient.exchangeCode(code, verifier: pkce.verifier, redirectURI: redirectURI)
+        }
+    }
+
+    public func restoreSession() async {
+        await loadLoginProviders()
+        if let saved = await authClient.loadSavedSession() {
+            await MainActor.run {
+                self.authState = .signedIn(accountName: saved.displayName, tier: saved.membershipTier)
+                if let match = availableLoginProviders.first(where: { $0.idpId == saved.idpID }) {
+                    selectedLoginProvider = match
+                }
+            }
+            await loadServerZonesIfSignedIn()
+        }
+    }
+
+    public func signInInteractive(authenticate: @escaping InteractiveAuthCallback) async throws {
+        await MainActor.run { authState = .signingIn("Starting secure NVIDIA loopback sign-in…") }
+        let selectedIdp = await MainActor.run { selectedLoginProvider.idpId }
+        let pkce = GFNPKCEChallenge.generate()
+        let loopback = GFNOAuthLoopbackBridge()
+
+        do {
+            let (_, redirectURI) = try loopback.start(expectedState: pkce.state)
+            defer { loopback.stop() }
+
+            guard let url = await authClient.buildAuthorizeURL(
+                redirectURI: redirectURI,
+                pkce: pkce,
+                idpID: selectedIdp
+            ) else {
+                throw ProviderError.sessionFailed("Unable to build NVIDIA OAuth authorize URL.")
+            }
+
+            let callbackURL = try await authenticate(url, GFNOAuthLoopbackBridge.customScheme)
+            let params = GFNOAuthLoopbackBridge.parseQuery(callbackURL.query ?? "")
+            if let err = params["error"], !err.isEmpty {
+                let desc = params["error_description"] ?? err
+                throw ProviderError.sessionFailed(desc)
+            }
+            guard let code = params["code"], !code.isEmpty else {
+                throw ProviderError.sessionFailed("Authorization code missing from NVIDIA sign-in callback.")
+            }
+            let tokens = try await authClient.exchangeCode(
+                code,
+                verifier: pkce.verifier,
+                redirectURI: redirectURI,
+                idpID: selectedIdp
+            )
             try await authClient.saveSession(tokens)
             await MainActor.run {
                 authState = .signedIn(accountName: tokens.displayName, tier: tokens.membershipTier)
             }
+            await loadServerZonesIfSignedIn()
         } catch {
+            loopback.stop()
             await MainActor.run { authState = .error(error.localizedDescription) }
             throw error
         }
     }
 
     public func startDeviceCodeSignIn() async throws -> DeviceCodePromptInfo {
+        let selectedIdp = await MainActor.run { selectedLoginProvider.idpId }
         await MainActor.run { authState = .signingIn("Requesting login code…") }
-        return try await authClient.startDeviceAuthorization()
+        return try await authClient.startDeviceAuthorization(idpID: selectedIdp)
     }
 
     public func completeDeviceCodeSignIn(prompt: DeviceCodePromptInfo) async throws {
@@ -104,6 +159,7 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
             await MainActor.run {
                 authState = .signedIn(accountName: tokens.displayName, tier: tokens.membershipTier)
             }
+            await loadServerZonesIfSignedIn()
         } catch {
             await MainActor.run { authState = .error(error.localizedDescription) }
             throw error
@@ -114,13 +170,20 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         await stopSession()
         await authClient.clearSession()
         await MainActor.run {
+            availableServerZones = []
+            selectedServerZone = nil
             authState = .signedOut
         }
     }
 
     public func fetchCatalog(query: String?) async throws -> [CatalogItem] {
         let session = try await authClient.ensureValidSession()
-        return try await gamesClient.fetchCatalog(token: session.accessToken, query: query)
+        let baseURL = await MainActor.run { selectedServerZone?.address } ?? session.streamingBaseURL
+        return try await gamesClient.fetchCatalog(
+            token: session.accessToken,
+            streamingBaseURL: baseURL,
+            query: query
+        )
     }
 
     public func startSession(
@@ -137,13 +200,15 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         await MainActor.run { sessionState = .authenticating }
         let tokens = try await authClient.ensureValidSession()
         activeToken = tokens.accessToken
+        let baseURL = await MainActor.run { selectedServerZone?.address } ?? tokens.streamingBaseURL
+        let launchAppId = item.metadata["launchAppId"] ?? item.id
 
         await MainActor.run { sessionState = .allocating(status: "Requesting cloud rig…") }
         var allocation = try await cloudMatch.createSession(
-            appId: item.id,
+            appId: launchAppId,
             title: item.title,
             token: tokens.accessToken,
-            streamingBaseURL: tokens.streamingBaseURL,
+            streamingBaseURL: baseURL,
             quality: quality
         )
         activeAllocation = allocation
@@ -166,22 +231,27 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         }
 
         let prefersDirectNVST = quality.transportPreference == .directLowLatency
-            || (quality.transportPreference == .auto && allocation.signalingURL.isEmpty && !allocation.serverIP.isEmpty)
+            || (quality.transportPreference == .auto && allocation.signalingURL.isEmpty && !allocation.rtspsEndpoints.isEmpty)
 
-        if prefersDirectNVST, !allocation.serverIP.isEmpty {
-            let client = NVSTRtspClient(
-                serverHost: allocation.serverIP,
-                rtspPort: 48010,
-                mediaPort: allocation.mediaPort ?? 47998,
-                sessionId: allocation.sessionId,
-                quality: quality,
-                videoSink: videoSink
-            )
-            nvstClient = client
-            try await client.start()
-            attachDirectNVSTInputBridge(client: client, source: inputSource)
-            await MainActor.run { sessionState = .streaming }
-            return
+        if prefersDirectNVST {
+            let targetEndpoint = allocation.rtspsEndpoints.first ?? (!allocation.serverIP.isEmpty ? "rtsps://\(allocation.serverIP):322" : "")
+            if let url = URL(string: targetEndpoint.replacingOccurrences(of: "rtsps://", with: "https://")),
+               let host = url.host
+            {
+                let client = NVSTRtspClient(
+                    serverHost: host,
+                    rtspPort: url.port ?? NVSTRtspClient.defaultControlPort,
+                    mediaPort: allocation.mediaPort ?? 47998,
+                    sessionId: allocation.sessionId,
+                    quality: quality,
+                    videoSink: videoSink
+                )
+                nvstClient = client
+                try await client.start()
+                attachDirectNVSTInputBridge(client: client, source: inputSource)
+                await MainActor.run { sessionState = .streaming }
+                return
+            }
         }
 
         guard !allocation.signalingURL.isEmpty else {
@@ -201,6 +271,7 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
     }
 
     public func stopSession() async {
+        statsPoller.stop()
         heartbeatTask?.cancel()
         heartbeatTask = nil
         if let src = activeInputSource {
@@ -270,6 +341,11 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
             return
         }
         peerConnection = pc
+        if let sink = activeVideoSink {
+            statsPoller.start(peerConnection: pc, sink: sink) { [weak self] metrics in
+                self?.latestMetrics = metrics
+            }
+        }
 
         let dcConfig = LKRTCDataChannelConfiguration()
         dcConfig.isOrdered = true
