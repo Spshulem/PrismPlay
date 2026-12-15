@@ -37,6 +37,7 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
     private var activeAllocation: GFNSessionAllocation?
     private var activeToken: String?
     private var signaling: GFNSignalingClient?
+    private var nvstClient: NVSTRtspClient?
     private var peerConnection: LKRTCPeerConnection?
     private var inputChannel: LKRTCDataChannel?
     private var videoAdapter: PrismRTCVideoRendererAdapter?
@@ -159,13 +160,32 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
             activeAllocation = allocation
         }
 
-        guard !allocation.signalingURL.isEmpty else {
-            throw ProviderError.sessionFailed("CloudMatch did not return a signaling endpoint.")
-        }
-
         await MainActor.run { sessionState = .connecting }
         await MainActor.run {
             StreamAudioCoordinator.shared.configureForStreaming(enableMicrophone: quality.enableMicrophone)
+        }
+
+        let prefersDirectNVST = quality.transportPreference == .directLowLatency
+            || (quality.transportPreference == .auto && allocation.signalingURL.isEmpty && !allocation.serverIP.isEmpty)
+
+        if prefersDirectNVST, !allocation.serverIP.isEmpty {
+            let client = NVSTRtspClient(
+                serverHost: allocation.serverIP,
+                rtspPort: 48010,
+                mediaPort: allocation.mediaPort ?? 47998,
+                sessionId: allocation.sessionId,
+                quality: quality,
+                videoSink: videoSink
+            )
+            nvstClient = client
+            try await client.start()
+            attachDirectNVSTInputBridge(client: client, source: inputSource)
+            await MainActor.run { sessionState = .streaming }
+            return
+        }
+
+        guard !allocation.signalingURL.isEmpty else {
+            throw ProviderError.sessionFailed("CloudMatch did not return a signaling endpoint.")
         }
 
         let sig = GFNSignalingClient(
@@ -191,6 +211,8 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         inputTokenIDs = (nil, nil, nil)
         signaling?.disconnect()
         signaling = nil
+        nvstClient?.stop()
+        nvstClient = nil
         if let adapter = videoAdapter {
             videoTrack?.remove(adapter)
         }
@@ -341,6 +363,27 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
                 try? await Task.sleep(for: .seconds(1))
                 guard let dc = self?.inputChannel, dc.readyState == .open else { continue }
                 _ = dc.sendData(LKRTCDataBuffer(data: GFNInputCodec.encodeHeartbeat(), isBinary: true))
+            }
+        }
+    }
+
+    private func attachDirectNVSTInputBridge(client: NVSTRtspClient, source: any InputEventSource) {
+        client.sendInputPacket(GFNInputCodec.encodeHapticsEnabled(qualityConfig.enableHaptics))
+        let gId = source.addGamepadHandler { state in
+            client.sendInputPacket(GFNInputCodec.encodeGamepad(state))
+        }
+        let mId = source.addMouseHandler { ev in
+            client.sendInputPacket(GFNInputCodec.encodeMouseEvent(ev))
+        }
+        let kId = source.addKeyboardHandler { ev in
+            client.sendInputPacket(GFNInputCodec.encodeKeyboardEvent(ev))
+        }
+        inputTokenIDs = (gId, mId, kId)
+        heartbeatTask?.cancel()
+        heartbeatTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                client.sendInputPacket(GFNInputCodec.encodeHeartbeat())
             }
         }
     }

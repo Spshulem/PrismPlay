@@ -3,8 +3,11 @@ import Foundation
 import Observation
 import PrismCore
 import PrismMedia
+import ProviderBoosteroid
 import ProviderGFN
-import ProviderStubs
+import ProviderLuna
+import ProviderMoonlight
+import ProviderPlayStation
 import ProviderXbox
 
 public enum AppNavigationTab: Hashable, Sendable {
@@ -37,6 +40,7 @@ public final class AppViewModel {
     public var lastErrorMessage: String?
 
     public var activeDeviceCodePrompt: DeviceCodePromptInfo?
+    public var activeHostManagementProviderID: ProviderID?
     private var deviceCodeTask: Task<Void, Never>?
 
     public private(set) var isPresentingStream = false
@@ -52,9 +56,11 @@ public final class AppViewModel {
         reg.register(GFNProvider())
         reg.register(XboxProvider(mode: .xboxCloud))
         reg.register(XboxProvider(mode: .xboxRemote))
-        for stub in CleanRoomStubCatalog.allStubs() {
-            reg.register(stub)
-        }
+        reg.register(BoosteroidProvider())
+        reg.register(MoonlightProvider())
+        reg.register(PlayStationRemoteProvider())
+        reg.register(PlayStationCloudProvider())
+        reg.register(LunaProvider())
         self.registry = reg
         self.inputHub = UnifiedInputHub()
         self.renderer = PrismMetalRenderer()
@@ -146,6 +152,45 @@ public final class AppViewModel {
         guard let provider = registry.provider(for: providerID) else { return }
         await provider.signOut()
         catalogsByProvider[providerID] = []
+    }
+
+    public func discoverHosts(for providerID: ProviderID) async {
+        guard let provider = registry.provider(for: providerID) as? any HostManagementCapability else { return }
+        lastErrorMessage = nil
+        do {
+            _ = try await provider.discoverHosts()
+            await refreshCatalog(for: providerID)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func addManualHost(for providerID: ProviderID, name: String?, address: String, port: Int) async {
+        guard let provider = registry.provider(for: providerID) as? any HostManagementCapability else { return }
+        lastErrorMessage = nil
+        do {
+            _ = try await provider.addManualHost(name: name, address: address, port: port)
+            await refreshCatalog(for: providerID)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func pairHost(for providerID: ProviderID, hostID: String, pin: String) async {
+        guard let provider = registry.provider(for: providerID) as? any HostManagementCapability else { return }
+        lastErrorMessage = nil
+        do {
+            try await provider.pairHost(hostID: hostID, pin: pin)
+            await refreshCatalog(for: providerID)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func removeHost(for providerID: ProviderID, hostID: String) async {
+        guard let provider = registry.provider(for: providerID) as? any HostManagementCapability else { return }
+        await provider.removeHost(hostID: hostID)
+        await refreshCatalog(for: providerID)
     }
 
     public func refreshCatalog(for providerID: ProviderID) async {

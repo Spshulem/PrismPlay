@@ -25,7 +25,7 @@ public struct VideoLabView: View {
                     } label: {
                         Label("Launch Self-Test", systemImage: "play.display")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prismProminentGlassButton()
                 }
             } header: {
                 Text("Local Pipeline Verification")
@@ -60,6 +60,11 @@ public struct VideoLabView: View {
                 Picker("Audio Channels", selection: $model.qualityConfig.audioChannels) {
                     ForEach(StreamAudioChannels.allCases) { ch in
                         Text(ch.displayName).tag(ch)
+                    }
+                }
+                Picker("Transport Mode", selection: $model.qualityConfig.transportPreference) {
+                    ForEach(StreamTransportPreference.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
                     }
                 }
                 VStack(alignment: .leading) {
@@ -107,5 +112,8 @@ public struct VideoLabView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Video & Input Lab")
+        #if os(iOS) || os(macOS)
+        .sensoryFeedback(.selection, trigger: model.qualityConfig)
+        #endif
     }
 }

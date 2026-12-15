@@ -4,6 +4,9 @@ import SwiftUI
 
 public struct HomeHubView: View {
     @Bindable var model: AppViewModel
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
 
     public init(model: AppViewModel) {
         self.model = model
@@ -15,7 +18,9 @@ public struct HomeHubView: View {
                 heroBanner
                 capabilitiesStrip
                 providerGridSection(title: "Active Streaming Engines", providers: model.registry.readyProviders)
-                providerGridSection(title: "Clean-Room Roadmap (MIT / Apache-2.0)", providers: model.registry.roadmapProviders)
+                if !model.registry.roadmapProviders.isEmpty {
+                    providerGridSection(title: "Clean-Room Roadmap", providers: model.registry.roadmapProviders)
+                }
             }
             .padding()
         }
@@ -23,41 +28,73 @@ public struct HomeHubView: View {
     }
 
     private var heroBanner: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Native 5K · 120Hz · 10-bit HDR")
-                        .font(.title2.bold())
-                    Text("100% MIT/Apache-2.0 unified streaming client with VideoToolbox Main10/AV1, Metal EDR, MetalFX, and GameController haptics.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 16) {
+                    heroHeading
+                    Spacer(minLength: 12)
+                    heroCTA
                 }
-                Spacer()
-                Button {
-                    model.startSelfTest()
-                } label: {
-                    Label("Run 5K/120Hz HDR Test", systemImage: "play.display")
+                VStack(alignment: .leading, spacing: 12) {
+                    heroHeading
+                    heroCTA
                 }
-                .buttonStyle(.borderedProminent)
             }
 
-            HStack(spacing: 12) {
-                pill("Display: \(model.hardwareCapabilities.maxDisplayRefreshRate) Hz", systemImage: "gauge.with.dots.needle.67percent")
-                pill(model.hardwareCapabilities.supportsHDRDisplay ? "EDR HDR Ready" : "SDR Display", systemImage: "sun.max.fill")
-                pill(model.hardwareCapabilities.supportsMetalFX ? "MetalFX Ready" : "Direct Metal", systemImage: "wand.and.stars")
-                pill("Controllers: \(model.inputHub.connectedControllers.count)", systemImage: "gamecontroller")
+            PrismGlassGroup(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        PrismStatusBadge(
+                            "Display: \(model.hardwareCapabilities.maxDisplayRefreshRate) Hz",
+                            systemImage: "gauge.with.dots.needle.67percent"
+                        )
+                        PrismStatusBadge(
+                            model.hardwareCapabilities.supportsHDRDisplay ? "EDR HDR Ready" : "SDR Display",
+                            systemImage: "sun.max.fill",
+                            tint: model.hardwareCapabilities.supportsHDRDisplay ? .orange : .secondary
+                        )
+                        PrismStatusBadge(
+                            model.hardwareCapabilities.supportsMetalFX ? "MetalFX Ready" : "Direct Metal",
+                            systemImage: "wand.and.stars",
+                            tint: .purple
+                        )
+                        PrismStatusBadge(
+                            "Controllers: \(model.inputHub.connectedControllers.count)",
+                            systemImage: "gamecontroller",
+                            tint: model.inputHub.connectedControllers.isEmpty ? .secondary : .green
+                        )
+                    }
+                }
             }
-            .font(.caption)
         }
         .padding(18)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .prismGlassCard(cornerRadius: 20)
+    }
+
+    private var heroHeading: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Native 5K · 120Hz · 10-bit HDR")
+                .font(.title2.bold())
+            Text("100% MIT/Apache-2.0 unified streaming client with VideoToolbox Main10/AV1, Metal EDR, MetalFX, and GameController haptics.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var heroCTA: some View {
+        Button {
+            model.startSelfTest()
+        } label: {
+            Label("Run 5K/120Hz HDR Test", systemImage: "play.display")
+        }
+        .prismProminentGlassButton()
     }
 
     private var capabilitiesStrip: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Target Pipeline")
                 .font(.headline)
-            HStack(spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
                 metricBox("Resolution", value: model.qualityConfig.resolution.displayName)
                 metricBox("Frame Rate", value: model.qualityConfig.frameRate.displayName)
                 metricBox("Color", value: model.qualityConfig.colorMode.displayName)
@@ -73,30 +110,52 @@ public struct HomeHubView: View {
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
                 ForEach(providers, id: \.descriptor.id) { provider in
-                    Button {
-                        model.selectedTab = .provider(provider.descriptor.id)
-                    } label: {
-                        providerCard(provider)
-                    }
-                    .buttonStyle(.plain)
+                    providerNavigationTarget(for: provider)
                 }
             }
         }
     }
 
+    @ViewBuilder
+    private func providerNavigationTarget(for provider: any StreamingProvider) -> some View {
+        #if os(iOS)
+        if sizeClass == .compact {
+            NavigationLink(value: provider.descriptor.id) {
+                providerCard(provider)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Button {
+                model.selectedTab = .provider(provider.descriptor.id)
+            } label: {
+                providerCard(provider)
+            }
+            .buttonStyle(.plain)
+        }
+        #else
+        Button {
+            model.selectedTab = .provider(provider.descriptor.id)
+        } label: {
+            providerCard(provider)
+        }
+        .buttonStyle(.plain)
+        #endif
+    }
+
     private func providerCard(_ provider: any StreamingProvider) -> some View {
         let d = provider.descriptor
+        let accent = Color(hex: d.accentHex)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: d.sfSymbolName)
                     .font(.title2)
-                    .foregroundStyle(Color(hex: d.accentHex))
+                    .foregroundStyle(accent)
                 Spacer()
                 Text(d.shortTag)
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(.quaternary, in: Capsule())
+                    .prismGlassPill()
             }
             Text(d.displayName)
                 .font(.headline)
@@ -119,7 +178,7 @@ public struct HomeHubView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .prismGlassCard(cornerRadius: 16, tint: accent, interactive: true)
     }
 
     private func metricBox(_ title: String, value: String) -> some View {
@@ -133,14 +192,7 @@ public struct HomeHubView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private func pill(_ label: String, systemImage: String) -> some View {
-        Label(label, systemImage: systemImage)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(.quaternary, in: Capsule())
+        .prismGlassCard(cornerRadius: 12)
     }
 }
 

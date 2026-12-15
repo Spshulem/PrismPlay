@@ -17,6 +17,48 @@ struct PrismCoreTests {
         let high = StreamQualityConfig(maxBitrateMbps: 999)
         #expect(high.maxBitrateMbps == 100)
         #expect(high.maxBitrateKbps == 100_000)
+        #expect(high.transportPreference == .auto)
+    }
+
+    @Test("StreamQualityConfig decodes legacy JSON without transportPreference")
+    func legacyQualityConfigDecode() throws {
+        let legacyJSON = """
+        {
+          "resolution": "uhd4K",
+          "frameRate": 120,
+          "colorMode": "hdr10Bit",
+          "codec": "hevcMain10",
+          "chromaSubsampling": "4:2:0",
+          "audioChannels": 2,
+          "maxBitrateMbps": 60,
+          "enableMetalFXUpscaling": true,
+          "lowLatencyPacing": true,
+          "enableHaptics": true,
+          "enablePointerLock": true,
+          "enableMicrophone": false,
+          "enableVirtualGamepad": false
+        }
+        """
+        let decoded = try JSONDecoder().decode(StreamQualityConfig.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.resolution == .uhd4K)
+        #expect(decoded.maxBitrateMbps == 60)
+        #expect(decoded.transportPreference == .auto)
+    }
+
+    @Test("ManualHostEntry round-trips via Codable")
+    func manualHostEntryCodable() throws {
+        let entry = ManualHostEntry(
+            id: "host-1",
+            providerID: .moonlight,
+            name: "Desk PC",
+            hostAddress: "192.168.1.42",
+            port: 47989,
+            isPaired: true,
+            certificateFingerprint: "ABCDEF"
+        )
+        let data = try JSONEncoder().encode(entry)
+        let decoded = try JSONDecoder().decode(ManualHostEntry.self, from: data)
+        #expect(decoded == entry)
     }
 
     @Test("GamepadButtonMask combines flags cleanly")

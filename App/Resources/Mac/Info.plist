@@ -17,7 +17,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>1.0.0</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -48,6 +48,10 @@
 	<string>public.app-category.games</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_nvstream._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>PrismPlay discovers local consoles and game streaming hosts on your home network.</string>
 	<key>NSMicrophoneUsageDescription</key>

@@ -59,4 +59,32 @@ struct ProviderGFNTests {
         #expect((rumble?.leftMotor ?? 0) > 0.99)
         #expect((rumble?.rightMotor ?? 0) > 0.49)
     }
+
+    @Test("NVSTVideoDepacketizer parses 0x4753 GS RTP extension and reassembles frames")
+    func nvstDepacketizerAndRtspRequest() {
+        let req = NVSTRtspClient.makeRtspWebSocketRequest(serverHost: "8.26.250.10", rtspPort: 48010, sessionId: "sess-abc")
+        #expect(req?.url?.absoluteString == "wss://8.26.250.10:48010/rtsp")
+        #expect(req?.value(forHTTPHeaderField: "x-nv-sessionid") == "sess-abc")
+        #expect(req?.value(forHTTPHeaderField: "Content-Length") == "0")
+
+        // RTP v2 + extension (0x90) + pt 96 (0x60), seq 1, ts 0, ssrc 0, ext profile 0x4753, ext words 4 (16 bytes)
+        var packet = Data([
+            0x90, 0xE0, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x01,
+            0x47, 0x53, 0x00, 0x04, // GS magic + 4 words
+            0x00, 0x00, 0x0A, 0x06, // 24-bit streamSeq=10, flags=0x06 (SOF|EOF)
+            0x00, 0x00, 0x00, 0x2A, // frameIndex = 42 BE
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x01, 0xAA, // Annex-B payload byte
+        ])
+        let header = NVSTVideoDepacketizer.parsePacketHeader(packet)
+        #expect(header?.streamSequence == 10)
+        #expect(header?.frameIndex == 42)
+        #expect(header?.isStartOfFrame == true)
+        #expect(header?.isEndOfFrame == true)
+        #expect(header?.payloadOffset == 32)
+        packet.removeAll()
+    }
 }

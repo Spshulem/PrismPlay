@@ -38,4 +38,22 @@ struct PrismMediaTests {
         #expect(!caps.gpuName.isEmpty)
         #expect(caps.maxDisplayRefreshRate >= 60)
     }
+
+    @Test("PrismDirectVideoDecoder scans H.264 Annex-B SPS/PPS/IDR and handles invalid/empty input safely")
+    func directVideoDecoderH264ScanAndReset() throws {
+        let renderer = try #require(PrismMetalRenderer())
+        let decoder = PrismDirectVideoDecoder(codec: .h264, sink: renderer)
+        #expect(!decoder.decodeAccessUnit(Data(), timestampNs: 0))
+        #expect(!decoder.hasConfiguredFormat)
+
+        let h264Stream = Data([
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xE0, 0x1E, // SPS (type 7)
+            0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80,       // PPS (type 8)
+            0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,       // IDR (type 5)
+        ])
+        let nalus = PrismDirectVideoDecoder.scanAnnexBNALUs(in: h264Stream, isHEVC: false)
+        #expect(nalus.map(\.type) == [7, 8, 5])
+        decoder.invalidate()
+        #expect(!decoder.hasConfiguredFormat)
+    }
 }

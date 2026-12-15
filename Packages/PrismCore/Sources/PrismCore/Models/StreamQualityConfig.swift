@@ -125,6 +125,22 @@ public enum StreamAudioChannels: Int, CaseIterable, Codable, Sendable, Identifia
     }
 }
 
+public enum StreamTransportPreference: String, CaseIterable, Identifiable, Codable, Sendable {
+    case auto
+    case webrtc
+    case directLowLatency
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .auto: return "Auto (Optimal)"
+        case .webrtc: return "WebRTC (Relay / Browser Compatible)"
+        case .directLowLatency: return "Direct Low-Latency (NVST / Native)"
+        }
+    }
+}
+
 public struct StreamQualityConfig: Codable, Equatable, Sendable {
     public var resolution: StreamResolution
     public var frameRate: StreamFrameRate
@@ -139,6 +155,7 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
     public var enablePointerLock: Bool
     public var enableMicrophone: Bool
     public var enableVirtualGamepad: Bool
+    public var transportPreference: StreamTransportPreference
 
     public init(
         resolution: StreamResolution = .uhd5K,
@@ -153,7 +170,8 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
         enableHaptics: Bool = true,
         enablePointerLock: Bool = true,
         enableMicrophone: Bool = false,
-        enableVirtualGamepad: Bool = false
+        enableVirtualGamepad: Bool = false,
+        transportPreference: StreamTransportPreference = .auto
     ) {
         self.resolution = resolution
         self.frameRate = frameRate
@@ -168,6 +186,26 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
         self.enablePointerLock = enablePointerLock
         self.enableMicrophone = enableMicrophone
         self.enableVirtualGamepad = enableVirtualGamepad
+        self.transportPreference = transportPreference
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.resolution = try container.decodeIfPresent(StreamResolution.self, forKey: .resolution) ?? .uhd5K
+        self.frameRate = try container.decodeIfPresent(StreamFrameRate.self, forKey: .frameRate) ?? .fps120
+        self.colorMode = try container.decodeIfPresent(StreamColorMode.self, forKey: .colorMode) ?? .hdr10Bit
+        self.codec = try container.decodeIfPresent(StreamVideoCodec.self, forKey: .codec) ?? .hevcMain10
+        self.chromaSubsampling = try container.decodeIfPresent(StreamChromaSubsampling.self, forKey: .chromaSubsampling) ?? .yuv420
+        self.audioChannels = try container.decodeIfPresent(StreamAudioChannels.self, forKey: .audioChannels) ?? .stereo
+        let rawBitrate = try container.decodeIfPresent(Int.self, forKey: .maxBitrateMbps) ?? 75
+        self.maxBitrateMbps = min(max(rawBitrate, 15), 100)
+        self.enableMetalFXUpscaling = try container.decodeIfPresent(Bool.self, forKey: .enableMetalFXUpscaling) ?? true
+        self.lowLatencyPacing = try container.decodeIfPresent(Bool.self, forKey: .lowLatencyPacing) ?? true
+        self.enableHaptics = try container.decodeIfPresent(Bool.self, forKey: .enableHaptics) ?? true
+        self.enablePointerLock = try container.decodeIfPresent(Bool.self, forKey: .enablePointerLock) ?? true
+        self.enableMicrophone = try container.decodeIfPresent(Bool.self, forKey: .enableMicrophone) ?? false
+        self.enableVirtualGamepad = try container.decodeIfPresent(Bool.self, forKey: .enableVirtualGamepad) ?? false
+        self.transportPreference = try container.decodeIfPresent(StreamTransportPreference.self, forKey: .transportPreference) ?? .auto
     }
 
     public var maxBitrateKbps: Int {

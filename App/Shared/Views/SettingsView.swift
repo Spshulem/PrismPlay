@@ -10,19 +10,21 @@ public struct SettingsView: View {
 
     public var body: some View {
         Form {
-            Section("Connected Accounts") {
-                ForEach(model.registry.readyProviders, id: \.descriptor.id) { provider in
+            Section("Connected Accounts & Hosts") {
+                ForEach(model.registry.providers, id: \.descriptor.id) { provider in
                     HStack {
                         Label(provider.descriptor.displayName, systemImage: provider.descriptor.sfSymbolName)
                         Spacer()
-                        Text(provider.authState.statusLabel)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        PrismStatusBadge(
+                            provider.authState.statusLabel,
+                            systemImage: provider.authState.isSignedIn ? "checkmark.circle.fill" : "circle.dashed",
+                            tint: provider.authState.isSignedIn ? .green : .secondary
+                        )
                         if provider.authState.isSignedIn {
                             Button("Sign Out", role: .destructive) {
                                 Task { await model.signOut(for: provider.descriptor.id) }
                             }
-                            .buttonStyle(.bordered)
+                            .prismSecondaryGlassButton()
                         }
                     }
                 }

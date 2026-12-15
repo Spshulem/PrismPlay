@@ -14,8 +14,34 @@ public struct ProviderDetailView: View {
         if let provider = model.registry.provider(for: providerID) {
             content(provider)
                 .navigationTitle(provider.descriptor.displayName)
+                .searchable(
+                    text: Binding(
+                        get: { model.searchQueries[providerID] ?? "" },
+                        set: { model.searchQueries[providerID] = $0 }
+                    ),
+                    prompt: provider.descriptor.supportsConsoleTargets ? "Filter hosts or titles…" : "Search catalog…"
+                )
+                .onSubmit(of: .search) {
+                    Task { await model.refreshCatalog(for: providerID) }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            Task { await model.refreshCatalog(for: providerID) }
+                        } label: {
+                            if model.loadingProviders.contains(providerID) {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("Refresh", systemImage: "arrow.clockwise")
+                            }
+                        }
+                    }
+                }
                 .task(id: providerID) {
-                    if provider.authState.isSignedIn, (model.catalogsByProvider[providerID] ?? []).isEmpty {
+                    let hasHosts = (provider as? any HostManagementCapability)?.knownHosts.isEmpty == false
+                    if (provider.authState.isSignedIn || hasHosts),
+                       (model.catalogsByProvider[providerID] ?? []).isEmpty
+                    {
                         await model.refreshCatalog(for: providerID)
                     }
                 }
@@ -27,14 +53,17 @@ public struct ProviderDetailView: View {
     @ViewBuilder
     private func content(_ provider: any StreamingProvider) -> some View {
         let d = provider.descriptor
+        let hostManager = provider as? any HostManagementCapability
+        let hasReadyTargets = provider.authState.isSignedIn || (hostManager?.knownHosts.isEmpty == false)
+
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                headerCard(provider)
+                headerCard(provider, hostManager: hostManager)
 
                 if d.maturity == .roadmapStub {
                     roadmapCard(provider)
-                } else if !provider.authState.isSignedIn {
-                    signedOutPrompt(provider)
+                } else if !hasReadyTargets {
+                    signedOutPrompt(provider, hostManager: hostManager)
                 } else {
                     catalogSection(provider)
                 }
@@ -43,13 +72,14 @@ public struct ProviderDetailView: View {
         }
     }
 
-    private func headerCard(_ provider: any StreamingProvider) -> some View {
+    private func headerCard(_ provider: any StreamingProvider, hostManager: (any HostManagementCapability)?) -> some View {
         let d = provider.descriptor
+        let accent = Color(hex: d.accentHex)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
                 Image(systemName: d.sfSymbolName)
                     .font(.largeTitle)
-                    .foregroundStyle(Color(hex: d.accentHex))
+                    .foregroundStyle(accent)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(d.displayName)
                         .font(.title3.bold())
@@ -62,35 +92,19 @@ public struct ProviderDetailView: View {
                     Button("Sign Out", role: .destructive) {
                         Task { await model.signOut(for: providerID) }
                     }
-                    .buttonStyle(.bordered)
+                    .prismSecondaryGlassButton()
                 }
             }
 
-            HStack(spacing: 10) {
-                Text(provider.authState.statusLabel)
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(.quaternary, in: Capsule())
-                Text(d.maxResolutionLabel)
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(.quaternary, in: Capsule())
-                Spacer()
-                if d.maturity == .ready, !provider.authState.isSignedIn {
-                    if d.supportsWebOAuth {
-                        Button("Web Sign-In") {
-                            Task { await model.signInWeb(for: providerID) }
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    if d.supportsDeviceCodeAuth {
-                        Button("Code / QR Sign-In") {
-                            Task { await model.startDeviceCodeSignIn(for: providerID) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    statusBadges(provider)
+                    Spacer()
+                    headerActionButtons(provider, hostManager: hostManager)
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    statusBadges(provider)
+                    headerActionButtons(provider, hostManager: hostManager)
                 }
             }
 
@@ -99,36 +113,99 @@ public struct ProviderDetailView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(16)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .prismGlassCard(cornerRadius: 18, tint: accent)
+    }
+
+    @ViewBuilder
+    private func statusBadges(_ provider: any StreamingProvider) -> some View {
+        let d = provider.descriptor
+        HStack(spacing: 8) {
+            PrismStatusBadge(
+                provider.authState.statusLabel,
+                systemImage: provider.authState.isSignedIn ? "checkmark.circle.fill" : "person.crop.circle",
+                tint: provider.authState.isSignedIn ? .green : .secondary
+            )
+            PrismStatusBadge(d.maxResolutionLabel, systemImage: "display")
+        }
+    }
+
+    @ViewBuilder
+    private func headerActionButtons(_ provider: any StreamingProvider, hostManager: (any HostManagementCapability)?) -> some View {
+        let d = provider.descriptor
+        PrismGlassGroup(spacing: 8) {
+            HStack(spacing: 8) {
+                if let hostManager {
+                    Button {
+                        model.activeHostManagementProviderID = providerID
+                    } label: {
+                        Label("Hosts (\(hostManager.knownHosts.count))", systemImage: "server.rack")
+                    }
+                    .prismProminentGlassButton()
+                }
+                if d.maturity == .ready, !provider.authState.isSignedIn {
+                    if d.supportsWebOAuth {
+                        Button("Web Sign-In") {
+                            Task { await model.signInWeb(for: providerID) }
+                        }
+                        .prismSecondaryGlassButton()
+                    }
+                    if d.supportsDeviceCodeAuth {
+                        Button("Code / QR") {
+                            Task { await model.startDeviceCodeSignIn(for: providerID) }
+                        }
+                        .prismProminentGlassButton()
+                    }
+                }
+            }
+        }
     }
 
     private func roadmapCard(_ provider: any StreamingProvider) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("\(provider.descriptor.roadmapMilestone ?? "Upcoming") — Clean-Room MIT/Apache Blueprint", systemImage: "hammer.circle")
                 .font(.headline)
-            Text("This provider module is cleanly isolated under PrismCore's StreamingProvider protocol and reserved for a 100% clean-room MIT/Apache-2.0 implementation so PrismPlay remains App Store license-compliant (zero GPL/AGPL code).")
+            Text("This provider module is cleanly isolated under PrismCore's StreamingProvider protocol so PrismPlay remains App Store license-compliant.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Button("Test Shared 5K/120Hz HDR Metal Pipeline Now") {
                 model.startSelfTest()
             }
-            .buttonStyle(.borderedProminent)
+            .prismProminentGlassButton()
         }
         .padding(16)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 16))
+        .prismGlassCard(cornerRadius: 16)
     }
 
-    private func signedOutPrompt(_ provider: any StreamingProvider) -> some View {
+    private func signedOutPrompt(_ provider: any StreamingProvider, hostManager: (any HostManagementCapability)?) -> some View {
         ContentUnavailableView {
-            Label("Sign In Required", systemImage: "person.crop.circle.badge.questionmark")
+            Label(
+                hostManager != nil ? "Add or Discover a Host" : "Sign In Required",
+                systemImage: hostManager != nil ? "desktopcomputer" : "person.crop.circle.badge.questionmark"
+            )
         } description: {
-            Text("Sign in with your own \(provider.descriptor.displayName) account to load your playable library or consoles.")
+            Text(hostManager != nil
+                ? "Scan your local network or add a manual host IP and PIN to start streaming from \(provider.descriptor.displayName)."
+                : "Sign in with your own \(provider.descriptor.displayName) account to load your playable library.")
         } actions: {
-            if provider.descriptor.supportsDeviceCodeAuth {
-                Button("Sign In with Code / QR") {
-                    Task { await model.startDeviceCodeSignIn(for: providerID) }
+            HStack(spacing: 12) {
+                if hostManager != nil {
+                    Button("Manage & Pair Hosts") {
+                        model.activeHostManagementProviderID = providerID
+                    }
+                    .prismProminentGlassButton()
                 }
-                .buttonStyle(.borderedProminent)
+                if provider.descriptor.supportsWebOAuth {
+                    Button("Web Sign-In") {
+                        Task { await model.signInWeb(for: providerID) }
+                    }
+                    .prismSecondaryGlassButton()
+                }
+                if provider.descriptor.supportsDeviceCodeAuth {
+                    Button("Sign In with Code / QR") {
+                        Task { await model.startDeviceCodeSignIn(for: providerID) }
+                    }
+                    .prismProminentGlassButton()
+                }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 240)
@@ -139,43 +216,16 @@ public struct ProviderDetailView: View {
         let items = model.catalogsByProvider[providerID] ?? []
         let isLoading = model.loadingProviders.contains(providerID)
 
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                TextField(
-                    provider.descriptor.supportsConsoleTargets ? "Filter consoles…" : "Search catalog…",
-                    text: Binding(
-                        get: { model.searchQueries[providerID] ?? "" },
-                        set: { model.searchQueries[providerID] = $0 }
-                    )
-                )
-                .textFieldStyle(.roundedBorder)
-                .onSubmit {
-                    Task { await model.refreshCatalog(for: providerID) }
-                }
-
-                Button {
-                    Task { await model.refreshCatalog(for: providerID) }
-                } label: {
-                    if isLoading {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
-                }
-                .buttonStyle(.bordered)
-            }
-
-            if items.isEmpty && !isLoading {
-                ContentUnavailableView(
-                    provider.descriptor.supportsConsoleTargets ? "No Consoles Found" : "No Titles Loaded",
-                    systemImage: "tray",
-                    description: Text("Tap Refresh to load available targets from your account.")
-                )
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
-                    ForEach(items) { item in
-                        catalogCard(item)
-                    }
+        if items.isEmpty && !isLoading {
+            ContentUnavailableView(
+                provider.descriptor.supportsConsoleTargets ? "No Hosts or Consoles Ready" : "No Titles Loaded",
+                systemImage: "tray",
+                description: Text("Pull to refresh or tap Refresh to load available targets.")
+            )
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
+                ForEach(items) { item in
+                    catalogCard(item)
                 }
             }
         }
@@ -193,7 +243,7 @@ public struct ProviderDetailView: View {
                     }
                 }
                 .frame(height: 118)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             Text(item.title)
                 .font(.headline)
@@ -208,9 +258,9 @@ public struct ProviderDetailView: View {
                 Label(item.isConsoleTarget ? "Connect" : "Stream", systemImage: "play.fill")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .prismProminentGlassButton()
         }
         .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .prismGlassCard(cornerRadius: 16, interactive: true)
     }
 }

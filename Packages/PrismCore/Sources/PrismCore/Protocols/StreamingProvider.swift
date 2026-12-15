@@ -39,6 +39,42 @@ public protocol StreamingProvider: AnyObject, Sendable {
     func stopSession() async
 }
 
+public struct ManualHostEntry: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let providerID: ProviderID
+    public var name: String
+    public var hostAddress: String
+    public var port: Int
+    public var isPaired: Bool
+    public var certificateFingerprint: String?
+
+    public init(
+        id: String,
+        providerID: ProviderID,
+        name: String,
+        hostAddress: String,
+        port: Int,
+        isPaired: Bool = false,
+        certificateFingerprint: String? = nil
+    ) {
+        self.id = id
+        self.providerID = providerID
+        self.name = name
+        self.hostAddress = hostAddress
+        self.port = port
+        self.isPaired = isPaired
+        self.certificateFingerprint = certificateFingerprint
+    }
+}
+
+public protocol HostManagementCapability: StreamingProvider {
+    @MainActor var knownHosts: [ManualHostEntry] { get }
+    func discoverHosts() async throws -> [ManualHostEntry]
+    func addManualHost(name: String?, address: String, port: Int) async throws -> ManualHostEntry
+    func pairHost(hostID: String, pin: String) async throws
+    func removeHost(hostID: String) async
+}
+
 public enum ProviderError: Error, LocalizedError, Sendable {
     case unsupportedAction(String)
     case notSignedIn(String)

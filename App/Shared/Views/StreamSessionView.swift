@@ -32,7 +32,9 @@ public struct StreamSessionView: View {
                         telemetryHUD
                     }
                     Spacer()
+                    #if !os(visionOS)
                     controlsBar
+                    #endif
                 }
                 .padding()
                 Spacer()
@@ -40,6 +42,11 @@ public struct StreamSessionView: View {
         }
         #if os(iOS)
         .statusBarHidden(true)
+        #elseif os(visionOS)
+        .ornament(attachmentAnchor: .scene(.bottom)) {
+            controlsBar
+                .padding(8)
+        }
         #endif
     }
 
@@ -67,53 +74,55 @@ public struct StreamSessionView: View {
         }
         .padding(12)
         .foregroundStyle(.white)
-        .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+        .prismGlassCard(cornerRadius: 16)
     }
 
     private var controlsBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                model.showTelemetryHUD.toggle()
-            } label: {
-                Image(systemName: "chart.bar.xaxis")
-            }
-            .buttonStyle(.bordered)
-            .help("Toggle Telemetry HUD")
+        PrismGlassGroup(spacing: 8) {
+            HStack(spacing: 10) {
+                Button {
+                    model.showTelemetryHUD.toggle()
+                } label: {
+                    Image(systemName: "chart.bar.xaxis")
+                }
+                .prismSecondaryGlassButton()
+                .help("Toggle Telemetry HUD")
 
-            #if os(macOS) || os(iOS)
-            Button {
-                model.inputHub.setPointerLocked(!model.inputHub.isPointerLocked)
-            } label: {
-                Image(systemName: model.inputHub.isPointerLocked ? "cursorarrow.click.2" : "cursorarrow")
-            }
-            .buttonStyle(.bordered)
-            .help("Toggle Pointer Lock")
-            #endif
+                #if os(macOS) || os(iOS)
+                Button {
+                    model.inputHub.setPointerLocked(!model.inputHub.isPointerLocked)
+                } label: {
+                    Image(systemName: model.inputHub.isPointerLocked ? "cursorarrow.click.2" : "cursorarrow")
+                }
+                .prismSecondaryGlassButton()
+                .help("Toggle Pointer Lock")
+                #endif
 
-            Button {
-                model.triggerHapticTest()
-            } label: {
-                Image(systemName: "iphone.radiowaves.left.and.right")
-            }
-            .buttonStyle(.bordered)
-            .help("Pulse Controller Haptics")
+                Button {
+                    model.triggerHapticTest()
+                } label: {
+                    Image(systemName: "iphone.radiowaves.left.and.right")
+                }
+                .prismSecondaryGlassButton()
+                .help("Pulse Controller Haptics")
 
-            #if os(iOS)
-            Button {
-                model.showVirtualGamepad.toggle()
-            } label: {
-                Image(systemName: "gamecontroller")
-            }
-            .buttonStyle(.bordered)
-            #endif
+                #if os(iOS)
+                Button {
+                    model.showVirtualGamepad.toggle()
+                } label: {
+                    Image(systemName: "gamecontroller")
+                }
+                .prismSecondaryGlassButton()
+                #endif
 
-            Button("Disconnect", role: .destructive) {
-                Task { await model.stopActiveStream() }
+                Button("Disconnect", role: .destructive) {
+                    Task { await model.stopActiveStream() }
+                }
+                .prismProminentGlassButton()
             }
-            .buttonStyle(.borderedProminent)
+            .padding(8)
+            .prismGlassPill()
         }
-        .padding(8)
-        .background(.ultraThinMaterial, in: Capsule())
     }
 
     private func badge(_ text: String) -> some View {

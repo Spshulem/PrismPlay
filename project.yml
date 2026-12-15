@@ -20,8 +20,14 @@ packages:
     path: Packages/ProviderGFN
   ProviderXbox:
     path: Packages/ProviderXbox
-  ProviderStubs:
-    path: Packages/ProviderStubs
+  ProviderBoosteroid:
+    path: Packages/ProviderBoosteroid
+  ProviderMoonlight:
+    path: Packages/ProviderMoonlight
+  ProviderPlayStation:
+    path: Packages/ProviderPlayStation
+  ProviderLuna:
+    path: Packages/ProviderLuna
 
 settings:
   base:
@@ -60,6 +66,7 @@ targets:
     sources:
       - path: App/Shared
       - path: App/Mac
+      - path: App/Resources/Assets.xcassets
       - path: THIRD_PARTY_NOTICES.md
         buildPhase: resources
       - path: LICENSE
@@ -68,11 +75,13 @@ targets:
       path: App/Resources/Mac/Info.plist
       properties:
         CFBundleDisplayName: PrismPlay
-        CFBundleShortVersionString: "0.1.0"
+        CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"
         LSApplicationCategoryType: public.app-category.games
         NSBluetoothAlwaysUsageDescription: PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.
         NSLocalNetworkUsageDescription: PrismPlay discovers local consoles and game streaming hosts on your home network.
+        NSBonjourServices:
+          - _nvstream._tcp
         NSMicrophoneUsageDescription: PrismPlay optionally routes your microphone to supported cloud gaming voice channels.
         GCSupportedGameControllers:
           - ProfileName: ExtendedGamepad
@@ -94,13 +103,18 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.prismplay.mac
         PRODUCT_NAME: PrismPlay
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_HARDENED_RUNTIME: YES
     dependencies:
       - package: PrismCore
       - package: PrismMedia
       - package: ProviderGFN
       - package: ProviderXbox
-      - package: ProviderStubs
+      - package: ProviderBoosteroid
+      - package: ProviderMoonlight
+      - package: ProviderPlayStation
+      - package: ProviderLuna
 
   PrismPlayiOS:
     type: application
@@ -109,6 +123,7 @@ targets:
     sources:
       - path: App/Shared
       - path: App/iOS
+      - path: App/Resources/Assets.xcassets
       - path: THIRD_PARTY_NOTICES.md
         buildPhase: resources
       - path: LICENSE
@@ -117,7 +132,7 @@ targets:
       path: App/Resources/iOS/Info.plist
       properties:
         CFBundleDisplayName: PrismPlay
-        CFBundleShortVersionString: "0.1.0"
+        CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"
         CADisableMinimumFrameDurationOnPhone: true
         UILaunchScreen:
@@ -139,6 +154,8 @@ targets:
           - ProfileName: DirectionalGamepad
         NSBluetoothAlwaysUsageDescription: PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.
         NSLocalNetworkUsageDescription: PrismPlay discovers local consoles and game streaming hosts on your home network.
+        NSBonjourServices:
+          - _nvstream._tcp
         NSMicrophoneUsageDescription: PrismPlay optionally routes your microphone to supported cloud gaming voice channels.
         CFBundleURLTypes:
           - CFBundleURLSchemes:
@@ -147,6 +164,10 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.prismplay.ios
         PRODUCT_NAME: PrismPlay
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        DEVELOPMENT_TEAM: 3AVR8P72M4
+        CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1,2"
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
     dependencies:
@@ -154,7 +175,10 @@ targets:
       - package: PrismMedia
       - package: ProviderGFN
       - package: ProviderXbox
-      - package: ProviderStubs
+      - package: ProviderBoosteroid
+      - package: ProviderMoonlight
+      - package: ProviderPlayStation
+      - package: ProviderLuna
 
   PrismPlayVision:
     type: application
@@ -163,6 +187,7 @@ targets:
     sources:
       - path: App/Shared
       - path: App/Vision
+      - path: App/Resources/Assets.xcassets
       - path: THIRD_PARTY_NOTICES.md
         buildPhase: resources
       - path: LICENSE
@@ -171,7 +196,7 @@ targets:
       path: App/Resources/Vision/Info.plist
       properties:
         CFBundleDisplayName: PrismPlay
-        CFBundleShortVersionString: "0.1.0"
+        CFBundleShortVersionString: "1.0.0"
         CFBundleVersion: "1"
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
@@ -182,6 +207,8 @@ targets:
           - ProfileName: DirectionalGamepad
         NSBluetoothAlwaysUsageDescription: PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.
         NSLocalNetworkUsageDescription: PrismPlay discovers local consoles and game streaming hosts on your home network.
+        NSBonjourServices:
+          - _nvstream._tcp
         NSMicrophoneUsageDescription: PrismPlay optionally routes your microphone to supported cloud gaming voice channels.
         CFBundleURLTypes:
           - CFBundleURLSchemes:
@@ -190,10 +217,15 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.prismplay.vision
         PRODUCT_NAME: PrismPlay
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         "EXCLUDED_ARCHS[sdk=xrsimulator*]": x86_64
     dependencies:
       - package: PrismCore
       - package: PrismMedia
       - package: ProviderGFN
       - package: ProviderXbox
-      - package: ProviderStubs
+      - package: ProviderBoosteroid
+      - package: ProviderMoonlight
+      - package: ProviderPlayStation
+      - package: ProviderLuna

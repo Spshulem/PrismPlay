@@ -1,10 +1,18 @@
 import PrismCore
 import SwiftUI
 
+private enum CompactNavTab: Hashable {
+    case home
+    case providers
+    case videoLab
+    case settings
+}
+
 public struct MainShellView: View {
     @Bindable var model: AppViewModel
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var compactTab: CompactNavTab = .home
     #endif
 
     public init(model: AppViewModel) {
@@ -28,6 +36,11 @@ public struct MainShellView: View {
                 prompt: prompt,
                 onCancel: { model.cancelDeviceCodeSignIn() }
             )
+        }
+        .sheet(item: $model.activeHostManagementProviderID) { providerID in
+            if let hostProvider = model.registry.provider(for: providerID) as? any HostManagementCapability {
+                HostPairingSheet(model: model, provider: hostProvider)
+            }
         }
         .alert("Notice", isPresented: Binding(
             get: { model.lastErrorMessage != nil },
@@ -55,15 +68,17 @@ public struct MainShellView: View {
                     navButton("5K / HDR Video Lab", systemImage: "sparkles.tv", tab: .videoLab)
                 }
 
-                Section("Ready Providers") {
+                Section("Streaming Providers") {
                     ForEach(model.registry.readyProviders, id: \.descriptor.id) { provider in
                         sidebarRow(for: provider)
                     }
                 }
 
-                Section("Clean-Room Roadmap") {
-                    ForEach(model.registry.roadmapProviders, id: \.descriptor.id) { provider in
-                        sidebarRow(for: provider)
+                if !model.registry.roadmapProviders.isEmpty {
+                    Section("Clean-Room Roadmap") {
+                        ForEach(model.registry.roadmapProviders, id: \.descriptor.id) { provider in
+                            sidebarRow(for: provider)
+                        }
                     }
                 }
 
@@ -83,6 +98,7 @@ public struct MainShellView: View {
         } label: {
             Label(title, systemImage: systemImage)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .listRowBackground(model.selectedTab == tab ? Color.accentColor.opacity(0.18) : nil)
@@ -90,42 +106,46 @@ public struct MainShellView: View {
 
     #if os(iOS)
     private var compactTabShell: some View {
-        TabView(selection: $model.selectedTab) {
+        TabView(selection: $compactTab) {
             NavigationStack {
                 HomeHubView(model: model)
+                    .navigationDestination(for: ProviderID.self) { id in
+                        ProviderDetailView(model: model, providerID: id)
+                    }
             }
             .tabItem {
                 Label("Home", systemImage: "square.grid.2x2")
             }
-            .tag(AppNavigationTab.home)
+            .tag(CompactNavTab.home)
 
             NavigationStack {
                 List {
-                    Section("Ready Now") {
+                    Section("Active Streaming Engines") {
                         ForEach(model.registry.readyProviders, id: \.descriptor.id) { provider in
-                            NavigationLink {
-                                ProviderDetailView(model: model, providerID: provider.descriptor.id)
-                            } label: {
+                            NavigationLink(value: provider.descriptor.id) {
                                 providerRowLabel(provider)
                             }
                         }
                     }
-                    Section("Clean-Room Roadmap") {
-                        ForEach(model.registry.roadmapProviders, id: \.descriptor.id) { provider in
-                            NavigationLink {
-                                ProviderDetailView(model: model, providerID: provider.descriptor.id)
-                            } label: {
-                                providerRowLabel(provider)
+                    if !model.registry.roadmapProviders.isEmpty {
+                        Section("Roadmap") {
+                            ForEach(model.registry.roadmapProviders, id: \.descriptor.id) { provider in
+                                NavigationLink(value: provider.descriptor.id) {
+                                    providerRowLabel(provider)
+                                }
                             }
                         }
                     }
                 }
                 .navigationTitle("Providers")
+                .navigationDestination(for: ProviderID.self) { id in
+                    ProviderDetailView(model: model, providerID: id)
+                }
             }
             .tabItem {
                 Label("Providers", systemImage: "cloud")
             }
-            .tag(AppNavigationTab.provider(.geforceNow))
+            .tag(CompactNavTab.providers)
 
             NavigationStack {
                 VideoLabView(model: model)
@@ -133,7 +153,7 @@ public struct MainShellView: View {
             .tabItem {
                 Label("Video Lab", systemImage: "sparkles.tv")
             }
-            .tag(AppNavigationTab.videoLab)
+            .tag(CompactNavTab.videoLab)
 
             NavigationStack {
                 SettingsView(model: model)
@@ -141,8 +161,10 @@ public struct MainShellView: View {
             .tabItem {
                 Label("Settings", systemImage: "gearshape")
             }
-            .tag(AppNavigationTab.settings)
+            .tag(CompactNavTab.settings)
         }
+        .tabViewStyle(.sidebarAdaptable)
+        .modifier(CompactTabBarMinimizeModifier())
     }
     #endif
 
@@ -188,3 +210,15 @@ public struct MainShellView: View {
         }
     }
 }
+
+#if os(iOS)
+private struct CompactTabBarMinimizeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+        }
+    }
+}
+#endif
