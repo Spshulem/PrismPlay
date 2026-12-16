@@ -84,6 +84,9 @@ public struct KeychainStore: Sendable {
         guard status == errSecSuccess else {
             throw KeychainError.unexpectedStatus(status)
         }
+        #if os(macOS)
+        deleteLocalDevFallback(account: account)
+        #endif
     }
 
     public func saveCodable<T: Encodable>(_ value: T, account: String) throws {
@@ -101,7 +104,7 @@ public struct KeychainStore: Sendable {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         #if os(macOS)
-        if status == errSecMissingEntitlement {
+        if status == errSecMissingEntitlement || status == errSecItemNotFound {
             return loadLocalDevFallback(account: account)
         }
         #endif
@@ -127,7 +130,7 @@ public struct KeychainStore: Sendable {
         let query = baseQuery(account: account)
         let status = SecItemDelete(query as CFDictionary)
         #if os(macOS)
-        if status == errSecMissingEntitlement {
+        if status == errSecSuccess || status == errSecItemNotFound || status == errSecMissingEntitlement {
             deleteLocalDevFallback(account: account)
             return
         }
