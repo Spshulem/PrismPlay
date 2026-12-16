@@ -46,12 +46,18 @@
 	</array>
 	<key>GCSupportsControllerUserInteraction</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_nvstream._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>PrismPlay uses WebRTC media frameworks that support camera capture; PrismPlay does not access your camera during normal cloud or remote game streaming.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>PrismPlay discovers local consoles and game streaming hosts on your home network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>PrismPlay optionally supports microphone audio for WebRTC in-game voice chat during streaming sessions.</string>
 	<key>UIUserInterfaceStyle</key>
 	<string>Automatic</string>
 </dict>
