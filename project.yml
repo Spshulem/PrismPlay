@@ -83,10 +83,12 @@ targets:
       properties:
         CFBundleDisplayName: PrismPlay
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleVersion: "2"
         LSApplicationCategoryType: public.app-category.games
         NSBluetoothAlwaysUsageDescription: PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.
         NSLocalNetworkUsageDescription: PrismPlay discovers local consoles and game streaming hosts on your home network.
+        NSCameraUsageDescription: PrismPlay uses WebRTC media frameworks that support camera capture; PrismPlay does not access your camera during normal cloud or remote game streaming.
+        NSMicrophoneUsageDescription: PrismPlay optionally supports microphone audio for WebRTC in-game voice chat during streaming sessions.
         NSBonjourServices:
           - _nvstream._tcp
         GCSupportedGameControllers:
@@ -140,7 +142,7 @@ targets:
       properties:
         CFBundleDisplayName: PrismPlay
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleVersion: "2"
         CADisableMinimumFrameDurationOnPhone: true
         UILaunchScreen:
           UIColorName: ""
@@ -161,6 +163,8 @@ targets:
           - ProfileName: DirectionalGamepad
         NSBluetoothAlwaysUsageDescription: PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.
         NSLocalNetworkUsageDescription: PrismPlay discovers local consoles and game streaming hosts on your home network.
+        NSCameraUsageDescription: PrismPlay uses WebRTC media frameworks that support camera capture; PrismPlay does not access your camera during normal cloud or remote game streaming.
+        NSMicrophoneUsageDescription: PrismPlay optionally supports microphone audio for WebRTC in-game voice chat during streaming sessions.
         NSBonjourServices:
           - _nvstream._tcp
         CFBundleURLTypes:
@@ -203,7 +207,7 @@ targets:
       properties:
         CFBundleDisplayName: PrismPlay
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleVersion: "2"
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations: {}
@@ -213,6 +217,8 @@ targets:
           - ProfileName: DirectionalGamepad
         NSBluetoothAlwaysUsageDescription: PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.
         NSLocalNetworkUsageDescription: PrismPlay discovers local consoles and game streaming hosts on your home network.
+        NSCameraUsageDescription: PrismPlay uses WebRTC media frameworks that support camera capture; PrismPlay does not access your camera during normal cloud or remote game streaming.
+        NSMicrophoneUsageDescription: PrismPlay optionally supports microphone audio for WebRTC in-game voice chat during streaming sessions.
         NSBonjourServices:
           - _nvstream._tcp
         CFBundleURLTypes:
