@@ -399,4 +399,46 @@ struct ProviderGFNTests {
         #expect(!rejectedWithBw.contains("b=AS:50000"))
         #expect(rejectedWithBw.contains("b=AS:256"))
     }
+
+    @Test("GFNAuthClient adopts portal GFNJWT tokens without downgrading an active refreshable native session")
+    func adoptWebPortalJWT() async throws {
+        func makeJWT(sub: String, username: String, exp: Int) -> String {
+            let header = Data("{\"alg\":\"RS256\"}".utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+            let payload = Data("{\"sub\":\"\(sub)\",\"preferred_username\":\"\(username)\",\"exp\":\(exp)}".utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+            return "\(header).\(payload).sig"
+        }
+
+        let client = GFNAuthClient()
+        await client.clearSession()
+        defer { Task { await client.clearSession() } }
+
+        let now = Int(Date().timeIntervalSince1970)
+        let portalJWT = makeJWT(sub: "user-portal-1", username: "PortalGamer", exp: now + 3600)
+        let adopted = try await client.adoptPortalToken("GFNJWT \(portalJWT)")
+        #expect(adopted.displayName == "PortalGamer")
+        #expect(adopted.userId == "user-portal-1")
+        #expect(adopted.serviceToken == portalJWT)
+
+        // Seed a longer-lived refreshable native session and ensure an earlier portal JWT doesn't overwrite it.
+        let nativeJWT = makeJWT(sub: "user-portal-1", username: "NativeGamer", exp: now + 7200)
+        let nativeSession = GFNSessionTokens(
+            accessToken: "native-access",
+            refreshToken: "native-refresh",
+            idToken: nativeJWT,
+            expiresAt: Date().addingTimeInterval(7200),
+            clientToken: nil,
+            streamingBaseURL: GFNEndpoints.defaultStreamingURL,
+            displayName: "NativeGamer",
+            membershipTier: "ULTIMATE",
+            userId: "user-portal-1"
+        )
+        try await client.saveSession(nativeSession)
+
+        let preserved = try await client.adoptPortalToken(portalJWT)
+        #expect(preserved.refreshToken == "native-refresh")
+        #expect(preserved.serviceToken == nativeJWT)
+        #expect(preserved.membershipTier == "ULTIMATE")
+    }
 }

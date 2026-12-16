@@ -176,6 +176,14 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         }
     }
 
+    public func adoptWebPortalToken(_ jwt: String) async {
+        guard let tokens = try? await authClient.adoptPortalToken(jwt) else { return }
+        await MainActor.run {
+            authState = .signedIn(accountName: tokens.displayName, tier: tokens.membershipTier)
+        }
+        await loadServerZonesIfSignedIn()
+    }
+
     public func startDeviceCodeSignIn() async throws -> DeviceCodePromptInfo {
         let selectedIdp = await MainActor.run { selectedLoginProvider.idpId }
         await MainActor.run { authState = .signingIn("Requesting login code…") }

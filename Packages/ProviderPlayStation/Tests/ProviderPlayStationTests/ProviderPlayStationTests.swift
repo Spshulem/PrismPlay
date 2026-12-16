@@ -51,4 +51,47 @@ struct ProviderPlayStationTests {
         #expect(items[0].title == "Demon's Souls")
         #expect(items[0].providerID == .playStationCloud)
     }
+
+    @Test("PSPlusCloudClient filters streamingSupported catalog feeds and extracts PSN library titles")
+    func parseOfficialPlusCatalogAndUserTitles() {
+        let plusJSON = """
+        [
+          {
+            "catalogKey": "D",
+            "games": [
+              {
+                "conceptId": 10001,
+                "name": "Demon's Souls",
+                "imageUrl": "https://image.api.playstation.com/demons.png",
+                "genre": ["ACTION", "RPG"],
+                "device": ["PS5"],
+                "productId": "PPSA01342_00",
+                "streamingSupported": true
+              },
+              {
+                "conceptId": 10002,
+                "name": "Download Only Title",
+                "device": ["PS4"],
+                "productId": "CUSA00001_00",
+                "streamingSupported": false
+              }
+            ]
+          }
+        ]
+        """
+        let parsed = PSPlusCloudClient.parsePlayStationPlusCatalog(from: Data(plusJSON.utf8), categoryLabel: "PS+ Game Catalog")
+        #expect(parsed.count == 1)
+        #expect(parsed[0].title == "Demon's Souls")
+        #expect(parsed[0].subtitle == "PS+ Game Catalog · PS5")
+        #expect(parsed[0].storefront == "Action")
+        #expect(parsed[0].supportsHDR == true)
+        #expect(parsed[0].metadata["launchId"] == "PPSA01342_00")
+
+        let userTitlesJSON = """
+        {"titles":[{"name":"Demon's Souls"},{"name":"Astro Bot"}]}
+        """
+        let played = PSPlusCloudClient.parseUserPlayedTitles(from: Data(userTitlesJSON.utf8))
+        #expect(played.contains("demon's souls"))
+        #expect(played.contains("astro bot"))
+    }
 }

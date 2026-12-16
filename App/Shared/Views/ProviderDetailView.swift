@@ -49,6 +49,9 @@ public struct ProviderDetailView: View {
                 }
                 .onChange(of: displayMode) { _, newMode in
                     Self.saveMode(newMode, for: providerID)
+                    if newMode != .webPortal && model.fullScreenPortalProviderID == providerID {
+                        model.fullScreenPortalProviderID = nil
+                    }
                 }
         } else {
             ContentUnavailableView("Provider Unavailable", systemImage: "exclamationmark.triangle")
@@ -79,13 +82,41 @@ public struct ProviderDetailView: View {
     private func baseView(_ provider: any StreamingProvider) -> some View {
         let supportsPortal = ProviderWebPortalConfig.url(for: providerID) != nil
         if displayMode == .webPortal, let portalURL = ProviderWebPortalConfig.url(for: providerID) {
-            VStack(spacing: 0) {
-                pinnedHeaderBar(provider, compact: true)
-                ProviderWebPortalView(model: model, providerID: providerID, portalURL: portalURL)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            let isPortalFullScreen = model.fullScreenPortalProviderID == providerID
+            Group {
+                #if os(iOS)
+                if isPortalFullScreen {
+                    Color.black.ignoresSafeArea()
+                } else {
+                    VStack(spacing: 0) {
+                        pinnedHeaderBar(provider, compact: true)
+                        ProviderWebPortalView(model: model, providerID: providerID, portalURL: portalURL, isFullScreen: false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                #else
+                if isPortalFullScreen {
+                    ProviderWebPortalView(model: model, providerID: providerID, portalURL: portalURL, isFullScreen: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 0) {
+                        pinnedHeaderBar(provider, compact: true)
+                        ProviderWebPortalView(model: model, providerID: providerID, portalURL: portalURL, isFullScreen: false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                #endif
             }
+            #if !os(iOS)
+            .toolbar(isPortalFullScreen ? .hidden : .automatic)
+            #endif
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        model.fullScreenPortalProviderID = providerID
+                    } label: {
+                        Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
                     Button {
                         displayMode = .nativeLibrary
                     } label: {

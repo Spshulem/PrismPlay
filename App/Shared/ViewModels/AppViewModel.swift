@@ -44,6 +44,7 @@ public final class AppViewModel {
     public var activeDeviceCodePrompt: DeviceCodePromptInfo?
     public var activeWebAuthRequest: PrismWebAuthRequest?
     public var activeHostManagementProviderID: ProviderID?
+    public var fullScreenPortalProviderID: ProviderID?
     private var deviceCodeTask: Task<Void, Never>?
 
     public private(set) var isPresentingStream = false
@@ -147,6 +148,12 @@ public final class AppViewModel {
 
     public func favorites(for providerID: ProviderID) -> [CatalogItem] {
         favoriteItems.filter { $0.providerID == providerID }
+    }
+
+    public func adoptWebPortalToken(providerID: ProviderID, jwt: String) async {
+        if providerID == .geforceNow {
+            await gfnProvider?.adoptWebPortalToken(jwt)
+        }
     }
 
     public func launchFromWebPortal(providerID: ProviderID, appId: String, title: String) async {

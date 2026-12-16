@@ -121,6 +121,54 @@ public actor PSNAuthAndDiscoveryClient {
         try? keychain.delete(account: Self.tokensKey)
     }
 
+    public func ensureValidTokens() async throws -> PSNSessionTokens {
+        guard let saved = loadTokens() else {
+            throw ProviderError.notSignedIn("PlayStation Network")
+        }
+        if !saved.isExpired {
+            return saved
+        }
+        return try await refreshTokens(saved)
+    }
+
+    public func refreshTokens(_ current: PSNSessionTokens) async throws -> PSNSessionTokens {
+        guard let refreshToken = current.refreshToken, !refreshToken.isEmpty else {
+            throw ProviderError.notSignedIn("PlayStation Network")
+        }
+        var req = URLRequest(url: Self.tokenEndpointURL)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue(Self.basicAuthHeader, forHTTPHeaderField: "Authorization")
+        var bodyComps = URLComponents()
+        bodyComps.queryItems = [
+            URLQueryItem(name: "refresh_token", value: refreshToken),
+            URLQueryItem(name: "grant_type", value: "refresh_token"),
+            URLQueryItem(name: "token_format", value: "jwt"),
+            URLQueryItem(name: "scope", value: "psn:mobile.v2.core psn:clientapp"),
+        ]
+        req.httpBody = bodyComps.percentEncodedQuery?.data(using: .utf8)
+
+        let (data, response) = try await urlSession.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let access = json["access_token"] as? String
+        else {
+            let errText = String(data: data, encoding: .utf8) ?? ""
+            throw ProviderError.sessionFailed("PSN token refresh failed: \(errText)")
+        }
+        let nextRefresh = (json["refresh_token"] as? String) ?? refreshToken
+        let ttl = (json["expires_in"] as? TimeInterval) ?? 3600
+        let updated = PSNSessionTokens(
+            accessToken: access,
+            refreshToken: nextRefresh,
+            accountID: current.accountID,
+            onlineID: current.onlineID,
+            expiresAt: Date().addingTimeInterval(ttl)
+        )
+        try saveTokens(updated)
+        return updated
+    }
+
     public func loadConsoles() -> [ManualHostEntry] {
         (try? keychain.loadCodable([ManualHostEntry].self, account: Self.consolesKey)) ?? []
     }

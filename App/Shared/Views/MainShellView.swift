@@ -68,10 +68,28 @@ public struct MainShellView: View {
         }
         #if os(iOS)
         .fullScreenCover(isPresented: Binding(
-            get: { model.isPresentingStream },
-            set: { if !$0 { Task { await model.stopActiveStream() } } }
+            get: { model.isPresentingStream || model.fullScreenPortalProviderID != nil },
+            set: { presented in
+                if !presented {
+                    if model.isPresentingStream {
+                        Task { await model.stopActiveStream() }
+                    } else {
+                        model.fullScreenPortalProviderID = nil
+                    }
+                }
+            }
         )) {
-            StreamSessionView(model: model)
+            if model.isPresentingStream {
+                StreamSessionView(model: model)
+            } else if let portalPID = model.fullScreenPortalProviderID,
+                      let portalURL = ProviderWebPortalConfig.url(for: portalPID)
+            {
+                ProviderWebPortalView(model: model, providerID: portalPID, portalURL: portalURL, isFullScreen: true)
+            }
+        }
+        #else
+        .onChange(of: model.fullScreenPortalProviderID) { _, newValue in
+            columnVisibility = (newValue != nil) ? .detailOnly : .automatic
         }
         #endif
     }

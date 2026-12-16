@@ -146,14 +146,17 @@ public nonisolated struct GFNSessionTokens: Codable, Sendable {
         return false
     }
 
-    public static func parseJWTExpiry(_ jwt: String) -> Date? {
+    public static func parseJWTClaims(_ jwt: String) -> [String: Any]? {
         let parts = jwt.split(separator: ".")
         guard parts.count >= 2 else { return nil }
         var b64 = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         while b64.count % 4 != 0 { b64 += "=" }
-        guard let data = Data(base64Encoded: b64),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return nil }
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    public static func parseJWTExpiry(_ jwt: String) -> Date? {
+        guard let json = parseJWTClaims(jwt) else { return nil }
         if let exp = json["exp"] as? TimeInterval {
             return Date(timeIntervalSince1970: exp)
         }
@@ -225,6 +228,70 @@ public actor GFNAuthClient {
 
     public func clearSession() {
         try? keychain.delete(account: keychainAccount)
+    }
+
+    /// Adopts a valid `GFNJWT` bearer captured from the signed-in GeForce NOW web portal so users
+    /// don't have to sign in separately for native 120Hz/HDR streaming. Never downgrades an active
+    /// refreshable native OAuth session unless the portal token is newer or native is absent/expiring.
+    public func adoptPortalToken(_ rawToken: String) async throws -> GFNSessionTokens {
+        var jwt = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["GFNJWT ", "Bearer "] {
+            if jwt.lowercased().hasPrefix(prefix.lowercased()) {
+                jwt = String(jwt.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let claims = parseJWTClaims(jwt)
+        guard jwt.split(separator: ".").count >= 2,
+              GFNSessionTokens.parseJWTClaims(jwt) != nil
+        else {
+            throw ProviderError.sessionFailed("Invalid GeForce NOW portal token.")
+        }
+
+        let tokenExpiry = GFNSessionTokens.parseJWTExpiry(jwt) ?? Date().addingTimeInterval(3600)
+        guard tokenExpiry > Date().addingTimeInterval(30) else {
+            throw ProviderError.sessionFailed("GeForce NOW portal token is already expired.")
+        }
+
+        let existing = loadSavedSession()
+        if let existing,
+           let refresh = existing.refreshToken,
+           !refresh.isEmpty,
+           !existing.isServiceTokenNearExpiry,
+           (existing.idTokenExpiresAt ?? existing.expiresAt) >= tokenExpiry
+        {
+            return existing
+        }
+
+        let sameAccount = (existing != nil) && (
+            claims.sub == nil ||
+            existing?.userId.isEmpty != false ||
+            existing?.userId == claims.sub
+        )
+        let resolvedUserId = claims.sub ?? (sameAccount ? existing?.userId : nil) ?? ""
+        let resolvedName = claims.name ?? (sameAccount ? existing?.displayName : nil) ?? "NVIDIA Player"
+        let resolvedBase = (sameAccount ? existing?.streamingBaseURL : nil) ?? GFNEndpoints.defaultStreamingURL
+        var resolvedTier = claims.tier ?? (sameAccount ? existing?.membershipTier : nil) ?? ""
+        if resolvedTier.isEmpty || resolvedTier == "GeForce NOW", !resolvedUserId.isEmpty {
+            resolvedTier = await fetchMESTier(serviceToken: jwt, userId: resolvedUserId) ?? (resolvedTier.isEmpty ? "GeForce NOW" : resolvedTier)
+        }
+        if resolvedTier.isEmpty { resolvedTier = "GeForce NOW" }
+
+        let updated = GFNSessionTokens(
+            accessToken: (sameAccount ? existing?.accessToken : nil) ?? jwt,
+            refreshToken: sameAccount ? existing?.refreshToken : nil,
+            idToken: jwt,
+            expiresAt: tokenExpiry,
+            idTokenExpiresAt: tokenExpiry,
+            clientToken: sameAccount ? existing?.clientToken : nil,
+            streamingBaseURL: resolvedBase,
+            displayName: resolvedName,
+            membershipTier: resolvedTier,
+            userId: resolvedUserId,
+            authClientID: sameAccount ? existing?.authClientID : nil,
+            idpID: claims.idpId ?? (sameAccount ? existing?.idpID : nil)
+        )
+        try saveSession(updated)
+        return updated
     }
 
     public func fetchLoginProviders() async throws -> [GFNLoginProvider] {

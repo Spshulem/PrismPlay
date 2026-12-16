@@ -6,6 +6,9 @@ import PrismMedia
 /// Clean-room MIT PS Plus Cloud catalog & streaming client.
 public actor PSPlusCloudClient {
     public static let cloudCatalogEndpoint = URL(string: "https://web.np.playstation.com/api/graphql/v1/op")!
+    public static let plusGamesCatalogURL = URL(string: "https://www.playstation.com/bin/imagic/gameslist?locale=en-us&categoryList=plus-games-list")!
+    public static let plusClassicsCatalogURL = URL(string: "https://www.playstation.com/bin/imagic/gameslist?locale=en-us&categoryList=plus-classics-list")!
+    public static let userGameListURL = URL(string: "https://m.np.playstation.com/api/gamelist/v2/users/me/titles?limit=100")!
 
     private let urlSession: URLSession
 
@@ -14,25 +17,149 @@ public actor PSPlusCloudClient {
     }
 
     public func fetchCloudCatalog(accessToken: String, query: String?) async throws -> [CatalogItem] {
-        var req = URLRequest(url: Self.cloudCatalogEndpoint)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 12
-        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        async let gamesFetch = fetchCatalogFeed(Self.plusGamesCatalogURL, label: "PS+ Game Catalog")
+        async let classicsFetch = fetchCatalogFeed(Self.plusClassicsCatalogURL, label: "PS+ Classics")
+        async let playedFetch = fetchUserPlayedTitles(accessToken: accessToken)
 
-        if let (data, response) = try? await urlSession.data(for: req),
-           let http = response as? HTTPURLResponse,
-           (200 ..< 300).contains(http.statusCode)
-        {
-            let parsed = Self.parseCloudCatalog(from: data)
-            if !parsed.isEmpty {
-                if let q = query?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
-                    return parsed.filter { $0.title.localizedCaseInsensitiveContains(q) }
+        let gamesItems = await gamesFetch
+        let classicsItems = await classicsFetch
+        let playedTitles = await playedFetch
+
+        let merged = gamesItems + classicsItems
+        guard !merged.isEmpty else {
+            throw ProviderError.networkError("Unable to load the PlayStation Plus cloud-streamable game catalog.")
+        }
+
+        var seen = Set<String>()
+        var deduped: [CatalogItem] = []
+        for item in merged {
+            let key = item.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if seen.insert(key).inserted {
+                let inLibrary = playedTitles.contains(key)
+                if inLibrary {
+                    var meta = item.metadata
+                    meta["inLibrary"] = "true"
+                    deduped.append(
+                        CatalogItem(
+                            id: item.id,
+                            providerID: item.providerID,
+                            title: item.title,
+                            subtitle: "In Your PSN Library · \(item.subtitle)",
+                            artworkURL: item.artworkURL,
+                            storefront: item.storefront,
+                            isConsoleTarget: item.isConsoleTarget,
+                            supportsHDR: item.supportsHDR,
+                            supports120Hz: item.supports120Hz,
+                            metadata: meta
+                        )
+                    )
+                } else {
+                    deduped.append(item)
                 }
-                return parsed
             }
         }
-        throw ProviderError.sessionFailed("PS Plus Premium cloud catalog endpoint rejected token or returned no cloud-streamable titles for this PSN region.")
+
+        let sorted = deduped.sorted { lhs, rhs in
+            let lhsLib = lhs.metadata["inLibrary"] == "true"
+            let rhsLib = rhs.metadata["inLibrary"] == "true"
+            if lhsLib != rhsLib { return lhsLib }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+
+        if let q = query?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+            return sorted.filter { $0.title.localizedCaseInsensitiveContains(q) }
+        }
+        return sorted
+    }
+
+    private func fetchCatalogFeed(_ url: URL, label: String) async -> [CatalogItem] {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 15
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, response) = try? await urlSession.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200 ..< 300).contains(http.statusCode)
+        else { return [] }
+        return Self.parsePlayStationPlusCatalog(from: data, categoryLabel: label)
+    }
+
+    private func fetchUserPlayedTitles(accessToken: String) async -> Set<String> {
+        var req = URLRequest(url: Self.userGameListURL)
+        req.timeoutInterval = 8
+        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, response) = try? await urlSession.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200 ..< 300).contains(http.statusCode)
+        else { return [] }
+        return Self.parseUserPlayedTitles(from: data)
+    }
+
+    public static func parsePlayStationPlusCatalog(from data: Data, categoryLabel: String) -> [CatalogItem] {
+        struct Group: Decodable {
+            struct Game: Decodable {
+                let conceptId: Int?
+                let name: String?
+                let nameEn: String?
+                let imageUrl: String?
+                let genre: [String]?
+                let device: [String]?
+                let productId: String?
+                let streamingSupported: Bool?
+            }
+            let games: [Game]?
+        }
+
+        guard let groups = try? JSONDecoder().decode([Group].self, from: data) else { return [] }
+        var items: [CatalogItem] = []
+        for group in groups {
+            for game in group.games ?? [] {
+                guard game.streamingSupported == true,
+                      let rawName = game.name ?? game.nameEn,
+                      !rawName.isEmpty
+                else { continue }
+
+                let launchId = game.productId ?? game.conceptId.map(String.init) ?? rawName
+                let devices = (game.device ?? []).filter { !$0.isEmpty }
+                let deviceLabel = devices.joined(separator: "/")
+                let subtitle = deviceLabel.isEmpty ? categoryLabel : "\(categoryLabel) · \(deviceLabel)"
+                let genreLabel = game.genre?.first(where: { !$0.isEmpty })?.capitalized
+                var meta: [String: String] = ["launchId": launchId]
+                if let conceptId = game.conceptId {
+                    meta["conceptId"] = String(conceptId)
+                }
+
+                items.append(
+                    CatalogItem(
+                        id: "pscloud:\(launchId)",
+                        providerID: .playStationCloud,
+                        title: rawName,
+                        subtitle: subtitle,
+                        artworkURL: game.imageUrl.flatMap(URL.init(string:)),
+                        storefront: genreLabel,
+                        supportsHDR: devices.contains("PS5"),
+                        supports120Hz: false,
+                        metadata: meta
+                    )
+                )
+            }
+        }
+        return items
+    }
+
+    public static func parseUserPlayedTitles(from data: Data) -> Set<String> {
+        struct Resp: Decodable {
+            struct TitleEntry: Decodable {
+                let name: String?
+            }
+            let titles: [TitleEntry]?
+        }
+        guard let decoded = try? JSONDecoder().decode(Resp.self, from: data) else { return [] }
+        return Set(
+            (decoded.titles ?? [])
+                .compactMap { $0.name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        )
     }
 
     public static func parseCloudCatalog(from data: Data) -> [CatalogItem] {
@@ -314,7 +441,7 @@ public final class PlayStationCloudProvider: NSObject, StreamingProvider, @unche
         id: .playStationCloud,
         displayName: "Console Cloud (PS+)",
         shortTag: "4K · 60Hz · HDR10",
-        subtitle: "Clean-room MIT PSN PKCE + PlayStation Plus cloud library",
+        subtitle: "Live PS Plus Premium cloud catalog · Direct cloud play requires Sony PS5/Portal attestation",
         sfSymbolName: "sparkles.tv",
         accentHex: 0x0070D1,
         maturity: .ready,
@@ -344,10 +471,10 @@ public final class PlayStationCloudProvider: NSObject, StreamingProvider, @unche
     }
 
     public func restoreSession() async {
-        if let saved = await authClient.loadTokens(), !saved.isExpired {
-            tokens = saved
+        if let valid = try? await authClient.ensureValidTokens() {
+            tokens = valid
             await MainActor.run {
-                authState = .signedIn(accountName: saved.onlineID, tier: "PS Plus Cloud")
+                authState = .signedIn(accountName: valid.onlineID, tier: "PS Plus Cloud")
             }
         }
     }
@@ -396,10 +523,9 @@ public final class PlayStationCloudProvider: NSObject, StreamingProvider, @unche
     }
 
     public func fetchCatalog(query: String?) async throws -> [CatalogItem] {
-        guard let tokens else {
-            throw ProviderError.notSignedIn(descriptor.displayName)
-        }
-        return try await cloudClient.fetchCloudCatalog(accessToken: tokens.accessToken, query: query)
+        let validTokens = try await authClient.ensureValidTokens()
+        tokens = validTokens
+        return try await cloudClient.fetchCloudCatalog(accessToken: validTokens.accessToken, query: query)
     }
 
     public func startSession(
@@ -408,41 +534,9 @@ public final class PlayStationCloudProvider: NSObject, StreamingProvider, @unche
         videoSink: any VideoFrameSink,
         inputSource: any InputEventSource
     ) async throws {
-        guard let tokens else {
-            throw ProviderError.notSignedIn(descriptor.displayName)
-        }
-        await stopSession()
-        activeVideoSink = videoSink
-        activeInputSource = inputSource
-
-        let launchId = item.metadata["launchId"] ?? item.id
-        await MainActor.run {
-            sessionState = .allocating(status: "Requesting PS Plus Cloud instance…")
-            StreamAudioCoordinator.shared.configureForStreaming(enableMicrophone: quality.enableMicrophone)
-        }
-        let streamURL = try await cloudClient.startCloudSession(
-            titleId: launchId,
-            accessToken: tokens.accessToken,
-            quality: quality
+        throw ProviderError.unsupportedAction(
+            "PS Plus Premium cloud catalog browsing is live, but Sony locks serverless PlayStation Cloud Streaming (Gaikai/Takion) to PS5 and PlayStation Portal hardware attestation — no web player or open iOS/Mac API exists. To stream PlayStation games on this device, pair your PS5/PS4 under Remote Console (PS)."
         )
-        let host = streamURL.host ?? "cloud.playstation.com"
-        let port = streamURL.port ?? 9295
-        let transport = PlayStationStreamTransport(
-            hostAddress: host,
-            port: port,
-            registKey: tokens.accessToken,
-            quality: quality,
-            videoSink: videoSink
-        )
-        cloudTransport = transport
-        await MainActor.run { sessionState = .connecting }
-        try await transport.start { haptic in
-            inputSource.triggerHaptics(haptic)
-        }
-        gamepadToken = inputSource.addGamepadHandler { state in
-            transport.sendControllerReport(state)
-        }
-        await MainActor.run { sessionState = .streaming }
     }
 
     public func stopSession() async {
