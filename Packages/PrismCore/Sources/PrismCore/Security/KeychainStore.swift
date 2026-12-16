@@ -1,3 +1,6 @@
+#if os(macOS)
+import CryptoKit
+#endif
 import Foundation
 import Security
 import Synchronization
@@ -72,6 +75,12 @@ public struct KeychainStore: Sendable {
         insertQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
 
         let status = SecItemAdd(insertQuery as CFDictionary, nil)
+        #if os(macOS)
+        if status == errSecMissingEntitlement {
+            try saveLocalDevFallback(data, account: account)
+            return
+        }
+        #endif
         guard status == errSecSuccess else {
             throw KeychainError.unexpectedStatus(status)
         }
@@ -91,6 +100,11 @@ public struct KeychainStore: Sendable {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
+        #if os(macOS)
+        if status == errSecMissingEntitlement {
+            return loadLocalDevFallback(account: account)
+        }
+        #endif
         if status == errSecItemNotFound || status == errSecMissingEntitlement {
             return nil
         }
@@ -112,8 +126,49 @@ public struct KeychainStore: Sendable {
         }
         let query = baseQuery(account: account)
         let status = SecItemDelete(query as CFDictionary)
+        #if os(macOS)
+        if status == errSecMissingEntitlement {
+            deleteLocalDevFallback(account: account)
+            return
+        }
+        #endif
         guard status == errSecSuccess || status == errSecItemNotFound || status == errSecMissingEntitlement else {
             throw KeychainError.unexpectedStatus(status)
         }
     }
+
+    #if os(macOS)
+    private func localDevFallbackURL(account: String) -> URL? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = appSupport.appendingPathComponent("PrismPlay/DevCredentials", isDirectory: true)
+        let digest = SHA256.hash(data: Data("\(service):\(account)".utf8))
+        let filename = digest.map { String(format: "%02x", $0) }.joined() + ".bin"
+        return dir.appendingPathComponent(filename, isDirectory: false)
+    }
+
+    private func saveLocalDevFallback(_ data: Data, account: String) throws {
+        guard let url = localDevFallbackURL(account: account) else {
+            throw KeychainError.unexpectedStatus(errSecMissingEntitlement)
+        }
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    private func loadLocalDevFallback(account: String) -> Data? {
+        guard let url = localDevFallbackURL(account: account) else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    private func deleteLocalDevFallback(account: String) {
+        guard let url = localDevFallbackURL(account: account) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+    #endif
 }
