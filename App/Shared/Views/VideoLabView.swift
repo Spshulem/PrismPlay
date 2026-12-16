@@ -242,6 +242,45 @@ public struct VideoLabView: View {
                 }
             }
 
+            #if os(visionOS)
+            Section {
+                Toggle("Gaze-Safe Controller Lock on Launch", isOn: q.visionSpatial.controllerLockEnabled)
+                Toggle("Hide Window Bar When Locked", isOn: q.visionSpatial.hideWindowChrome)
+
+                tuningSlider(
+                    title: "Edge Passthrough Blend",
+                    valueText: "\(Int((q.wrappedValue.visionSpatial.edgeBlend / 0.45 * 100).rounded()))%",
+                    value: q.visionSpatial.edgeBlend,
+                    range: 0.0 ... 0.45,
+                    step: 0.01
+                )
+
+                tuningSlider(
+                    title: "Soft Corner Radius",
+                    valueText: "\(Int((q.wrappedValue.visionSpatial.cornerRadius / 0.18 * 100).rounded()))%",
+                    value: q.visionSpatial.cornerRadius,
+                    range: 0.0 ... 0.18,
+                    step: 0.01
+                )
+
+                Picker("Shared Space Dimming", selection: q.visionSpatial.surroundingsDimming) {
+                    ForEach(VisionSurroundingsDimming.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                Picker("Cinema Window Preset", selection: q.visionSpatial.windowPreset) {
+                    ForEach(VisionWindowPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+            } header: {
+                Text("Apple Vision Pro Spatial Cinema")
+            } footer: {
+                Text("Controller Lock prevents gaze hover effects and keeps gamepad buttons routed directly to the stream while you multitask alongside movies or other Shared Space windows. Toggle lock anytime with L1 + R1 + Menu.")
+            }
+            #endif
+
             Section("Controller & Stream Controls") {
                 Toggle("Swap A/B & X/Y (Switch Layout)", isOn: q.controllerProfile.swapNintendoFaceButtons)
                 Toggle("Pass Through Controller Gyro Motion", isOn: q.controllerProfile.enableGyroMotion)

@@ -249,6 +249,9 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
             added.append(ObserverBox(token: token))
         }
         observerLock.withLock { $0.append(contentsOf: added) }
+        #if os(macOS) || os(visionOS) || os(iOS)
+        GCController.shouldMonitorBackgroundEvents = true
+        #endif
         GCController.startWirelessControllerDiscovery {}
         refreshDevices()
         startPollingIfNeeded()

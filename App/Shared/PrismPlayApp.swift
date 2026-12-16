@@ -88,6 +88,9 @@ struct PrismPlayApp: App {
         #elseif os(visionOS)
         WindowGroup("Cinema Stream", id: "vision-stream") {
             StreamSessionView(model: model)
+                .onAppear {
+                    VisionSpatialWindowController.applyWindowPreset(model.activeEffectiveQuality.visionSpatial.windowPreset)
+                }
                 .onDisappear {
                     if model.isPresentingStream {
                         Task { await model.stopActiveStream() }

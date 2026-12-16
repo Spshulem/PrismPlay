@@ -652,6 +652,17 @@ public final class AppViewModel {
         }
     }
 
+    public func updateActiveVisionSpatial(_ mutate: (inout VisionSpatialConfig) -> Void) {
+        if let pid = activeStreamProviderID, var overrideConfig = qualityOverridesByProvider[pid] {
+            mutate(&overrideConfig.visionSpatial)
+            setQualityOverride(overrideConfig, for: pid)
+        } else {
+            var copy = qualityConfig
+            mutate(&copy.visionSpatial)
+            qualityConfig = copy
+        }
+    }
+
     public func toggleStreamMicrophone() {
         let nextEnabled: Bool
         if let pid = activeStreamProviderID, var overrideConfig = qualityOverridesByProvider[pid] {

@@ -18,6 +18,10 @@ struct PrismYUVUniforms {
     float vibrance;
     float brightness;
     float contrast;
+    float edgeFeather;
+    float cornerRadius;
+    float aspect;
+    float pad;
 };
 
 struct PrismRGBUniforms {
@@ -28,14 +32,21 @@ struct PrismRGBUniforms {
     float vibrance;
     float brightness;
     float contrast;
-    float2 pad;
+    float edgeFeather;
+    float cornerRadius;
+    float aspect;
+    float pad;
 };
 
 struct PrismSelfTestUniforms {
     float time;
     float edrHeadroom;
     float aspect;
-    float pad;
+    float edgeFeather;
+    float cornerRadius;
+    float pad0;
+    float pad1;
+    float pad2;
 };
 
 vertex PrismVertexOut prismVertex(uint vid [[vertex_id]]) {
@@ -109,6 +120,20 @@ static inline float3 applyPictureTuning(float3 rgb, float vibrance, float bright
     return clamp(c, 0.0, maxVal);
 }
 
+static inline float computeSpatialEdgeAlpha(float2 uv, float feather, float cornerRadius, float aspect) {
+    if (feather <= 0.0005 && cornerRadius <= 0.0005) {
+        return 1.0;
+    }
+    float safeAspect = max(aspect, 0.25);
+    float2 halfSize = float2(safeAspect * 0.5, 0.5);
+    float2 p = (uv - 0.5) * float2(safeAspect, 1.0);
+    float r = clamp(cornerRadius, 0.0, min(halfSize.x, halfSize.y) * 0.9);
+    float2 q = abs(p) - (halfSize - r);
+    float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float smoothWidth = max(feather, 0.0025);
+    return clamp(smoothstep(0.0, smoothWidth, -dist), 0.0, 1.0);
+}
+
 fragment float4 prismYUVFragment(
     PrismVertexOut in [[stage_in]],
     texture2d<float> luma [[texture(0)]],
@@ -145,7 +170,8 @@ fragment float4 prismYUVFragment(
     }
 
     linearP3 = applyPictureTuning(linearP3, u.vibrance, u.brightness, u.contrast, maxVal);
-    return float4(max(linearP3, 0.0), 1.0);
+    float alpha = computeSpatialEdgeAlpha(in.uv, u.edgeFeather, u.cornerRadius, u.aspect);
+    return float4(max(linearP3, 0.0) * alpha, alpha);
 }
 
 fragment float4 prismRGBFragment(
@@ -165,7 +191,8 @@ fragment float4 prismRGBFragment(
         c = max(c + (c - avg) * (u.sharpness * 0.9), 0.0);
     }
     c = applyPictureTuning(c, u.vibrance, u.brightness, u.contrast, 16.0);
-    return float4(max(c, 0.0), 1.0);
+    float alpha = computeSpatialEdgeAlpha(in.uv, u.edgeFeather, u.cornerRadius, u.aspect);
+    return float4(max(c, 0.0) * alpha, alpha);
 }
 
 fragment float4 prismSelfTestFragment(
@@ -200,5 +227,6 @@ fragment float4 prismSelfTestFragment(
         color = swatch * boost * pulse;
     }
 
-    return float4(max(color, 0.0), 1.0);
+    float alpha = computeSpatialEdgeAlpha(uv, u.edgeFeather, u.cornerRadius, u.aspect);
+    return float4(max(color, 0.0) * alpha, alpha);
 }

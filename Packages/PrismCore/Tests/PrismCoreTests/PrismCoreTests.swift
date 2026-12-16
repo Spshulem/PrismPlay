@@ -124,6 +124,33 @@ struct PrismCoreTests {
         #expect(registry.roadmapProviders.isEmpty)
         #expect(registry.provider(for: .geforceNow)?.descriptor.displayName == "Mock GFN")
     }
+
+    @Test("VisionSpatialConfig clamps values and decodes backward compatibly")
+    func visionSpatialConfigCodable() throws {
+        let clamped = VisionSpatialConfig(edgeBlend: 0.9, cornerRadius: -0.2)
+        #expect(clamped.edgeBlend == 0.45)
+        #expect(clamped.cornerRadius == 0.0)
+
+        let legacyJSON = Data("{\"maxBitrateMbps\": 80}".utf8)
+        let decodedLegacy = try JSONDecoder().decode(StreamQualityConfig.self, from: legacyJSON)
+        #expect(decodedLegacy.maxBitrateMbps == 80)
+        #expect(decodedLegacy.visionSpatial == VisionSpatialConfig())
+
+        let custom = StreamQualityConfig(
+            visionSpatial: VisionSpatialConfig(
+                controllerLockEnabled: false,
+                edgeBlend: 0.25,
+                cornerRadius: 0.08,
+                surroundingsDimming: .dark,
+                hideWindowChrome: false,
+                windowPreset: .ultrawide21x9
+            )
+        )
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(StreamQualityConfig.self, from: encoded)
+        #expect(decoded.visionSpatial == custom.visionSpatial)
+        #expect(VisionWindowPreset.ultrawide21x9.sizePoints.width == 1720)
+    }
 }
 
 private final class MockProvider: StreamingProvider, @unchecked Sendable {

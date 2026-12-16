@@ -113,6 +113,9 @@ public final class PrismMacMetalView: NSView {
 
 #else
 import UIKit
+#if os(visionOS)
+import GameController
+#endif
 
 public struct PrismVideoSurface: UIViewRepresentable {
     public let renderer: PrismMetalRenderer
@@ -145,11 +148,27 @@ public final class PrismUIKitMetalView: UIView {
         self.renderer = renderer
         self.targetFPS = targetFPS
         super.init(frame: .zero)
+        #if os(visionOS)
+        isOpaque = false
+        backgroundColor = .clear
+        #endif
         if let metalLayer = layer as? CAMetalLayer {
+            #if os(visionOS)
+            metalLayer.isOpaque = false
+            metalLayer.backgroundColor = nil
+            #endif
             linkHolder.renderer = renderer
             linkHolder.metalLayer = metalLayer
             renderer.attach(metalLayer: metalLayer)
         }
+        #if os(visionOS)
+        let gcInteraction = GCEventInteraction()
+        gcInteraction.handledEventTypes = .gamepad
+        if #available(visionOS 26.0, *) {
+            gcInteraction.receivesEventsInView = false
+        }
+        addInteraction(gcInteraction)
+        #endif
         setupDisplayLink()
     }
 

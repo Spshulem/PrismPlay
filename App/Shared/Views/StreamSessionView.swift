@@ -10,6 +10,8 @@ public struct StreamSessionView: View {
     @State private var showSoftKeyboardBar = false
     @State private var softKeyboardDraft = ""
     @FocusState private var softKeyboardFocused: Bool
+    @State private var showVisionSpatialPopover = false
+    @State private var visionControllerLocked = false
 
     public init(model: AppViewModel) {
         self.model = model
@@ -29,13 +31,24 @@ public struct StreamSessionView: View {
 
     public var body: some View {
         ZStack {
+            #if os(visionOS)
+            if activeQuality.visionSpatial.edgeBlend <= 0.001 && activeQuality.visionSpatial.cornerRadius <= 0.001 {
+                Color.black.ignoresSafeArea()
+            } else {
+                Color.clear.ignoresSafeArea()
+            }
+            #else
             Color.black.ignoresSafeArea()
+            #endif
 
             if isExternalDisplayOutput {
                 externalControllerTrackpadBackdrop
             } else if let renderer = model.renderer {
                 PrismVideoSurface(renderer: renderer, targetFPS: activeQuality.frameRate.rawValue)
                     .ignoresSafeArea()
+                    #if os(visionOS)
+                    .hoverEffectDisabled(visionControllerLocked)
+                    #endif
             } else {
                 ContentUnavailableView("Metal Renderer Unavailable", systemImage: "exclamationmark.triangle")
             }
@@ -107,6 +120,22 @@ public struct StreamSessionView: View {
                         }
                         Spacer()
                         #if !os(tvOS)
+                        #if os(visionOS)
+                        if !visionControllerLocked {
+                            Button {
+                                revealControls()
+                            } label: {
+                                Image(systemName: "ellipsis.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(.white.opacity(0.65))
+                                    .padding(10)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Show Stream Controls (L1+R1+Menu)")
+                            .padding(.trailing, 8)
+                            .padding(.top, 6)
+                        }
+                        #else
                         Button {
                             revealControls()
                         } label: {
@@ -119,6 +148,7 @@ public struct StreamSessionView: View {
                         .help("Show Stream Controls (L1+R1+Menu)")
                         .padding(.trailing, 8)
                         .padding(.top, 6)
+                        #endif
                         #endif
                     }
                 }
@@ -146,16 +176,47 @@ public struct StreamSessionView: View {
             }
         }
         #elseif os(visionOS)
+        .preferredSurroundingsEffect(activeQuality.visionSpatial.surroundingsDimming.surroundingsEffect)
+        .persistentSystemOverlays(
+            (activeQuality.visionSpatial.hideWindowChrome && visionControllerLocked) ? .hidden : .automatic
+        )
         .ornament(attachmentAnchor: .scene(.bottom)) {
-            controlsBar
-                .padding(8)
+            if visionControllerLocked && !showSoftKeyboardBar {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        visionControllerLocked = false
+                        controlsVisible = true
+                    }
+                    lastInteractionTime = Date()
+                } label: {
+                    Label("Controller Lock · Unlock", systemImage: "lock.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .prismSecondaryGlassButton()
+                .opacity(0.55)
+                .help("Unlock gaze controls (or press L1 + R1 + Menu)")
+                .padding(6)
+            } else {
+                controlsBar
+                    .padding(8)
+            }
         }
         #endif
         .onAppear {
+            #if os(visionOS)
+            visionControllerLocked = activeQuality.visionSpatial.controllerLockEnabled
+            controlsVisible = !visionControllerLocked
+            #else
             revealControls()
+            #endif
             model.inputHub.onOverlayToggleChord = {
                 withAnimation(.easeInOut(duration: 0.2)) {
+                    #if os(visionOS)
+                    visionControllerLocked.toggle()
+                    controlsVisible = !visionControllerLocked
+                    #else
                     controlsVisible.toggle()
+                    #endif
                 }
                 if controlsVisible {
                     lastInteractionTime = Date()
@@ -439,6 +500,33 @@ public struct StreamSessionView: View {
                 .help("On-Screen Keyboard")
                 #endif
 
+                #if os(visionOS)
+                Button {
+                    showVisionSpatialPopover.toggle()
+                    revealControls()
+                } label: {
+                    Image(systemName: "visionpro")
+                }
+                .prismSecondaryGlassButton()
+                .help("Spatial Cinema & Edge Blend")
+                .popover(isPresented: $showVisionSpatialPopover) {
+                    visionSpatialPopover
+                }
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showVisionSpatialPopover = false
+                        showSoftKeyboardBar = false
+                        visionControllerLocked = true
+                        controlsVisible = false
+                    }
+                } label: {
+                    Image(systemName: "lock.open")
+                }
+                .prismSecondaryGlassButton()
+                .help("Enable Gaze-Safe Controller Lock (L1+R1+Menu to toggle)")
+                #endif
+
                 #if os(iOS)
                 Button {
                     model.showVirtualGamepad.toggle()
@@ -558,6 +646,108 @@ public struct StreamSessionView: View {
             .padding(.vertical, 2)
             .background(.white.opacity(0.18), in: Capsule())
     }
+
+    #if os(visionOS)
+    private var visionSpatialPopover: some View {
+        let spatial = activeQuality.visionSpatial
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("Spatial Cinema & Focus")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Edge Passthrough Blend")
+                    Spacer()
+                    Text("\(Int((spatial.edgeBlend / 0.45 * 100).rounded()))%")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .font(.subheadline)
+                Slider(
+                    value: Binding(
+                        get: { activeQuality.visionSpatial.edgeBlend },
+                        set: { val in model.updateActiveVisionSpatial { $0.edgeBlend = val } }
+                    ),
+                    in: 0.0 ... 0.45,
+                    step: 0.01
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Soft Corner Radius")
+                    Spacer()
+                    Text("\(Int((spatial.cornerRadius / 0.18 * 100).rounded()))%")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .font(.subheadline)
+                Slider(
+                    value: Binding(
+                        get: { activeQuality.visionSpatial.cornerRadius },
+                        set: { val in model.updateActiveVisionSpatial { $0.cornerRadius = val } }
+                    ),
+                    in: 0.0 ... 0.18,
+                    step: 0.01
+                )
+            }
+
+            HStack {
+                Text("Room Dimming")
+                    .font(.subheadline)
+                Spacer()
+                Picker(
+                    "Room Dimming",
+                    selection: Binding(
+                        get: { activeQuality.visionSpatial.surroundingsDimming },
+                        set: { val in model.updateActiveVisionSpatial { $0.surroundingsDimming = val } }
+                    )
+                ) {
+                    ForEach(VisionSurroundingsDimming.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .labelsHidden()
+            }
+
+            HStack {
+                Text("Screen Size")
+                    .font(.subheadline)
+                Spacer()
+                Picker(
+                    "Screen Size",
+                    selection: Binding(
+                        get: { activeQuality.visionSpatial.windowPreset },
+                        set: { preset in
+                            model.updateActiveVisionSpatial { $0.windowPreset = preset }
+                            VisionSpatialWindowController.applyWindowPreset(preset)
+                        }
+                    )
+                ) {
+                    ForEach(VisionWindowPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+                .labelsHidden()
+            }
+
+            Toggle(
+                "Hide Window Bar When Locked",
+                isOn: Binding(
+                    get: { activeQuality.visionSpatial.hideWindowChrome },
+                    set: { val in model.updateActiveVisionSpatial { $0.hideWindowChrome = val } }
+                )
+            )
+            .font(.subheadline)
+
+            Text("Controller Lock disables gaze hover highlights and minimizes controls so you can glance at other windows without triggering UI clicks. Press L1 + R1 + Menu anytime to unlock.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(18)
+        .frame(width: 340)
+    }
+    #endif
 
     #if DEBUG && os(macOS)
     private var qaMacSelfTestBackdrop: some View {

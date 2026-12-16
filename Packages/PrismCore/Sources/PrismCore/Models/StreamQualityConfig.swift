@@ -97,6 +97,88 @@ public enum StreamScalingMode: String, CaseIterable, Codable, Sendable, Identifi
     }
 }
 
+public enum VisionSurroundingsDimming: String, CaseIterable, Codable, Sendable, Identifiable {
+    case off
+    case semiDark
+    case dark
+    case ultraDark
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off: "Room Passthrough (Off)"
+        case .semiDark: "Subtle Dim"
+        case .dark: "Cinema Dim"
+        case .ultraDark: "Deep Theater Dim"
+        }
+    }
+}
+
+public enum VisionWindowPreset: String, CaseIterable, Codable, Sendable, Identifiable {
+    case compact
+    case cinema16x9
+    case ultrawide21x9
+    case imax16x9
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .compact: "Compact 16:9"
+        case .cinema16x9: "Cinema 16:9"
+        case .ultrawide21x9: "Ultrawide 21:9"
+        case .imax16x9: "Giant 16:9"
+        }
+    }
+
+    public var sizePoints: (width: Double, height: Double) {
+        switch self {
+        case .compact: (1120, 630)
+        case .cinema16x9: (1440, 810)
+        case .ultrawide21x9: (1720, 737)
+        case .imax16x9: (1920, 1080)
+        }
+    }
+}
+
+public struct VisionSpatialConfig: Codable, Equatable, Sendable {
+    public var controllerLockEnabled: Bool
+    public var edgeBlend: Double
+    public var cornerRadius: Double
+    public var surroundingsDimming: VisionSurroundingsDimming
+    public var hideWindowChrome: Bool
+    public var windowPreset: VisionWindowPreset
+
+    public init(
+        controllerLockEnabled: Bool = true,
+        edgeBlend: Double = 0.18,
+        cornerRadius: Double = 0.05,
+        surroundingsDimming: VisionSurroundingsDimming = .off,
+        hideWindowChrome: Bool = true,
+        windowPreset: VisionWindowPreset = .cinema16x9
+    ) {
+        self.controllerLockEnabled = controllerLockEnabled
+        self.edgeBlend = min(max(edgeBlend, 0.0), 0.45)
+        self.cornerRadius = min(max(cornerRadius, 0.0), 0.18)
+        self.surroundingsDimming = surroundingsDimming
+        self.hideWindowChrome = hideWindowChrome
+        self.windowPreset = windowPreset
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.controllerLockEnabled = try c.decodeIfPresent(Bool.self, forKey: .controllerLockEnabled) ?? true
+        let rawBlend = try c.decodeIfPresent(Double.self, forKey: .edgeBlend) ?? 0.18
+        self.edgeBlend = min(max(rawBlend, 0.0), 0.45)
+        let rawCorner = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 0.05
+        self.cornerRadius = min(max(rawCorner, 0.0), 0.18)
+        self.surroundingsDimming = try c.decodeIfPresent(VisionSurroundingsDimming.self, forKey: .surroundingsDimming) ?? .off
+        self.hideWindowChrome = try c.decodeIfPresent(Bool.self, forKey: .hideWindowChrome) ?? true
+        self.windowPreset = try c.decodeIfPresent(VisionWindowPreset.self, forKey: .windowPreset) ?? .cinema16x9
+    }
+}
+
 public struct PictureTuningConfig: Codable, Equatable, Sendable {
     public var sharpness: Double
     public var vibrance: Double
@@ -302,6 +384,7 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
     public var scalingMode: StreamScalingMode
     public var pictureTuning: PictureTuningConfig
     public var controllerProfile: ControllerProfileConfig
+    public var visionSpatial: VisionSpatialConfig
     public var displayNativeWidth: Int?
     public var displayNativeHeight: Int?
     public var displaySupportsHDR: Bool?
@@ -324,6 +407,7 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
         scalingMode: StreamScalingMode = .fit,
         pictureTuning: PictureTuningConfig = PictureTuningConfig(),
         controllerProfile: ControllerProfileConfig = ControllerProfileConfig(),
+        visionSpatial: VisionSpatialConfig = VisionSpatialConfig(),
         displayNativeWidth: Int? = nil,
         displayNativeHeight: Int? = nil,
         displaySupportsHDR: Bool? = nil
@@ -345,6 +429,7 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
         self.scalingMode = scalingMode
         self.pictureTuning = pictureTuning
         self.controllerProfile = controllerProfile
+        self.visionSpatial = visionSpatial
         self.displayNativeWidth = displayNativeWidth
         self.displayNativeHeight = displayNativeHeight
         self.displaySupportsHDR = displaySupportsHDR
@@ -370,6 +455,7 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
         self.scalingMode = try container.decodeIfPresent(StreamScalingMode.self, forKey: .scalingMode) ?? .fit
         self.pictureTuning = try container.decodeIfPresent(PictureTuningConfig.self, forKey: .pictureTuning) ?? PictureTuningConfig()
         self.controllerProfile = try container.decodeIfPresent(ControllerProfileConfig.self, forKey: .controllerProfile) ?? ControllerProfileConfig()
+        self.visionSpatial = try container.decodeIfPresent(VisionSpatialConfig.self, forKey: .visionSpatial) ?? VisionSpatialConfig()
         self.displayNativeWidth = try container.decodeIfPresent(Int.self, forKey: .displayNativeWidth)
         self.displayNativeHeight = try container.decodeIfPresent(Int.self, forKey: .displayNativeHeight)
         self.displaySupportsHDR = try container.decodeIfPresent(Bool.self, forKey: .displaySupportsHDR)

@@ -176,6 +176,10 @@ private struct YUVUniforms {
     var vibrance: Float
     var brightness: Float
     var contrast: Float
+    var edgeFeather: Float = 0
+    var cornerRadius: Float = 0
+    var aspect: Float = 1
+    var pad: Float = 0
 }
 
 private struct RGBUniforms {
@@ -186,14 +190,21 @@ private struct RGBUniforms {
     var vibrance: Float
     var brightness: Float
     var contrast: Float
-    var pad: SIMD2<Float> = .zero
+    var edgeFeather: Float = 0
+    var cornerRadius: Float = 0
+    var aspect: Float = 1
+    var pad: Float = 0
 }
 
 private struct SelfTestUniforms {
     var time: Float
     var edrHeadroom: Float
     var aspect: Float
-    var pad: Float = 0
+    var edgeFeather: Float = 0
+    var cornerRadius: Float = 0
+    var pad0: Float = 0
+    var pad1: Float = 0
+    var pad2: Float = 0
 }
 
 public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @unchecked Sendable {
@@ -285,6 +296,10 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         metalLayer.presentsWithTransaction = false
         #if !os(visionOS) && !os(tvOS)
         metalLayer.wantsExtendedDynamicRangeContent = true
+        #endif
+        #if os(visionOS)
+        metalLayer.isOpaque = false
+        metalLayer.backgroundColor = nil
         #endif
         if let edrSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) {
             metalLayer.colorspace = edrSpace
@@ -410,11 +425,19 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         edrHeadroom: Double,
         drawableSize: CGSize
     ) {
+        let quality = configLock.withLock { $0 }
+        let edge = Self.spatialEdgeParameters(
+            quality: quality,
+            viewportWidth: Double(drawableSize.width),
+            viewportHeight: Double(drawableSize.height)
+        )
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = drawable.texture
         rp.colorAttachments[0].loadAction = .clear
         rp.colorAttachments[0].storeAction = .store
-        rp.colorAttachments[0].clearColor = MTLClearColor(red: 0.01, green: 0.01, blue: 0.02, alpha: 1.0)
+        rp.colorAttachments[0].clearColor = edge.transparentClear
+            ? MTLClearColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0)
+            : MTLClearColor(red: 0.01, green: 0.01, blue: 0.02, alpha: 1.0)
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rp) else { return }
         encoder.setRenderPipelineState(selfTestPipeline)
@@ -423,7 +446,9 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         var uniforms = SelfTestUniforms(
             time: elapsed,
             edrHeadroom: Float(max(edrHeadroom, 1.0)),
-            aspect: Float(drawableSize.width / max(drawableSize.height, 1.0))
+            aspect: Float(drawableSize.width / max(drawableSize.height, 1.0)),
+            edgeFeather: edge.feather,
+            cornerRadius: edge.cornerRadius
         )
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<SelfTestUniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -476,6 +501,14 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
 
             let targetW = max(2, Int(viewport.width.rounded()))
             let targetH = max(2, Int(viewport.height.rounded()))
+            let edge = Self.spatialEdgeParameters(
+                quality: quality,
+                viewportWidth: viewport.width,
+                viewportHeight: viewport.height
+            )
+            let clearColor = edge.transparentClear
+                ? MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+                : MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 
             #if canImport(MetalFX) && !os(tvOS)
             if quality.enableMetalFXUpscaling,
@@ -514,7 +547,7 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 let blitRP = MTLRenderPassDescriptor()
                 blitRP.colorAttachments[0].texture = drawable.texture
                 blitRP.colorAttachments[0].loadAction = .clear
-                blitRP.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+                blitRP.colorAttachments[0].clearColor = clearColor
                 blitRP.colorAttachments[0].storeAction = .store
                 if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: blitRP) {
                     enc.setViewport(viewport)
@@ -523,7 +556,10 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                         texHeight: targetH,
                         uvScale: layout.uvScale,
                         uvOffset: layout.uvOffset,
-                        tuning: quality.pictureTuning
+                        tuning: quality.pictureTuning,
+                        edgeFeather: edge.feather,
+                        cornerRadius: edge.cornerRadius,
+                        aspect: edge.aspect
                     )
                     enc.setRenderPipelineState(rgbPipeline)
                     enc.setFragmentTexture(upscaled, index: 0)
@@ -538,7 +574,7 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             let rp = MTLRenderPassDescriptor()
             rp.colorAttachments[0].texture = drawable.texture
             rp.colorAttachments[0].loadAction = .clear
-            rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+            rp.colorAttachments[0].clearColor = clearColor
             rp.colorAttachments[0].storeAction = .store
             guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: rp) else {
                 return (false, actualIs10Bit, srcW, srcH)
@@ -554,7 +590,10 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 uvScale: layout.uvScale,
                 uvOffset: layout.uvOffset,
                 texelSize: SIMD2<Float>(1.0 / Float(max(srcW, 1)), 1.0 / Float(max(srcH, 1))),
-                tuning: quality.pictureTuning
+                tuning: quality.pictureTuning,
+                edgeFeather: edge.feather,
+                cornerRadius: edge.cornerRadius,
+                aspect: edge.aspect
             )
             enc.endEncoding()
             return (false, actualIs10Bit, srcW, srcH)
@@ -568,10 +607,17 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             let cvTex, let tex = CVMetalTextureGetTexture(cvTex)
             else { return (false, false, w, h) }
 
+            let edge = Self.spatialEdgeParameters(
+                quality: quality,
+                viewportWidth: viewport.width,
+                viewportHeight: viewport.height
+            )
             let rp = MTLRenderPassDescriptor()
             rp.colorAttachments[0].texture = drawable.texture
             rp.colorAttachments[0].loadAction = .clear
-            rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+            rp.colorAttachments[0].clearColor = edge.transparentClear
+                ? MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+                : MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
             rp.colorAttachments[0].storeAction = .store
             guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: rp) else {
                 return (false, false, w, h)
@@ -582,7 +628,10 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 texHeight: h,
                 uvScale: layout.uvScale,
                 uvOffset: layout.uvOffset,
-                tuning: quality.pictureTuning
+                tuning: quality.pictureTuning,
+                edgeFeather: edge.feather,
+                cornerRadius: edge.cornerRadius,
+                aspect: edge.aspect
             )
             enc.setRenderPipelineState(rgbPipeline)
             enc.setFragmentTexture(tex, index: 0)
@@ -658,12 +707,31 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         )
     }
 
+    private static func spatialEdgeParameters(
+        quality: StreamQualityConfig,
+        viewportWidth: Double,
+        viewportHeight: Double
+    ) -> (feather: Float, cornerRadius: Float, aspect: Float, transparentClear: Bool) {
+        #if os(visionOS)
+        let feather = Float(max(0.0, quality.visionSpatial.edgeBlend) * 0.35)
+        let cornerRadius = Float(max(0.0, quality.visionSpatial.cornerRadius))
+        let aspect = Float(max(viewportWidth, 1.0) / max(viewportHeight, 1.0))
+        let transparentClear = feather > 0.0005 || cornerRadius > 0.0005
+        return (feather, cornerRadius, aspect, transparentClear)
+        #else
+        return (0, 0, 1.0, false)
+        #endif
+    }
+
     private func makeRGBUniforms(
         texWidth: Int,
         texHeight: Int,
         uvScale: SIMD2<Float>,
         uvOffset: SIMD2<Float>,
-        tuning: PictureTuningConfig
+        tuning: PictureTuningConfig,
+        edgeFeather: Float = 0,
+        cornerRadius: Float = 0,
+        aspect: Float = 1
     ) -> RGBUniforms {
         RGBUniforms(
             uvScale: uvScale,
@@ -672,7 +740,10 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             sharpness: Float(tuning.sharpness),
             vibrance: Float(tuning.vibrance),
             brightness: Float(tuning.brightness),
-            contrast: Float(tuning.contrast)
+            contrast: Float(tuning.contrast),
+            edgeFeather: edgeFeather,
+            cornerRadius: cornerRadius,
+            aspect: aspect
         )
     }
 
@@ -686,7 +757,10 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         uvScale: SIMD2<Float>,
         uvOffset: SIMD2<Float>,
         texelSize: SIMD2<Float>,
-        tuning: PictureTuningConfig
+        tuning: PictureTuningConfig,
+        edgeFeather: Float = 0,
+        cornerRadius: Float = 0,
+        aspect: Float = 1
     ) {
         encoder.setRenderPipelineState(yuvPipeline)
         encoder.setFragmentTexture(luma, index: 0)
@@ -699,7 +773,10 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             uvScale: uvScale,
             uvOffset: uvOffset,
             texelSize: texelSize,
-            tuning: tuning
+            tuning: tuning,
+            edgeFeather: edgeFeather,
+            cornerRadius: cornerRadius,
+            aspect: aspect
         )
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<YUVUniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -712,7 +789,10 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         uvScale: SIMD2<Float>,
         uvOffset: SIMD2<Float>,
         texelSize: SIMD2<Float>,
-        tuning: PictureTuningConfig
+        tuning: PictureTuningConfig,
+        edgeFeather: Float = 0,
+        cornerRadius: Float = 0,
+        aspect: Float = 1
     ) -> YUVUniforms {
         let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
         let is10Bit = PrismVideoPixelFormat.isDirectMetalBiPlanar10Bit(fmt)
@@ -773,7 +853,10 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             sharpness: Float(tuning.sharpness),
             vibrance: Float(tuning.vibrance),
             brightness: Float(tuning.brightness),
-            contrast: Float(tuning.contrast)
+            contrast: Float(tuning.contrast),
+            edgeFeather: edgeFeather,
+            cornerRadius: cornerRadius,
+            aspect: aspect
         )
     }
 
