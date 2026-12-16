@@ -8,12 +8,156 @@ import os.log
 import PrismCore
 import QuartzCore
 import Synchronization
+import VideoToolbox
 
 #if canImport(MetalFX)
 import MetalFX
 #endif
 
 private nonisolated let metalLog = Logger(subsystem: "org.prismplay", category: "MetalRenderer")
+
+/// Converts compressed, packed, or 3-plane VideoToolbox/software YUV buffers
+/// into uncompressed biplanar IOSurface buffers that Metal can sample directly.
+public nonisolated final class PrismPixelBufferNormalizer: @unchecked Sendable {
+    private struct PoolKey: Hashable {
+        let width: Int
+        let height: Int
+        let format: OSType
+    }
+
+    private struct State: @unchecked Sendable {
+        var transferSession: VTPixelTransferSession?
+        var pools: [PoolKey: CVPixelBufferPool] = [:]
+    }
+
+    private let state = Mutex(State())
+
+    public init() {}
+
+    deinit {
+        let session = state.withLock { s -> VTPixelTransferSession? in
+            let current = s.transferSession
+            s.transferSession = nil
+            s.pools.removeAll()
+            return current
+        }
+        if let session {
+            VTPixelTransferSessionInvalidate(session)
+        }
+    }
+
+    public func ensureDirectMetalBuffer(from source: CVPixelBuffer) -> CVPixelBuffer? {
+        let fmt = CVPixelBufferGetPixelFormatType(source)
+        if PrismVideoPixelFormat.isDirectMetalSupported(fmt) {
+            return source
+        }
+        let targetFormat: OSType = PrismVideoPixelFormat.isLikely10Bit(fmt, pixelBuffer: source)
+            ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let width = CVPixelBufferGetWidth(source)
+        let height = CVPixelBufferGetHeight(source)
+        return transfer(source: source, width: width, height: height, format: targetFormat)
+    }
+
+    public func convertPlanarI420ToNV12(
+        width: Int,
+        height: Int,
+        dataY: UnsafePointer<UInt8>,
+        strideY: Int,
+        dataU: UnsafePointer<UInt8>,
+        strideU: Int,
+        dataV: UnsafePointer<UInt8>,
+        strideV: Int
+    ) -> CVPixelBuffer? {
+        guard width > 0, height > 0 else { return nil }
+        guard let dest = allocateBuffer(width: width, height: height, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) else {
+            return nil
+        }
+        CVPixelBufferLockBaseAddress(dest, [])
+        defer { CVPixelBufferUnlockBaseAddress(dest, []) }
+
+        if let dstYBase = CVPixelBufferGetBaseAddressOfPlane(dest, 0)?.assumingMemoryBound(to: UInt8.self) {
+            let dstYStride = CVPixelBufferGetBytesPerRowOfPlane(dest, 0)
+            let copyWidth = min(width, dstYStride, strideY)
+            for row in 0 ..< height {
+                dstYBase.advanced(by: row * dstYStride)
+                    .update(from: dataY.advanced(by: row * strideY), count: copyWidth)
+            }
+        }
+
+        if let dstUVBase = CVPixelBufferGetBaseAddressOfPlane(dest, 1)?.assumingMemoryBound(to: UInt8.self) {
+            let dstUVStride = CVPixelBufferGetBytesPerRowOfPlane(dest, 1)
+            let chromaW = (width + 1) / 2
+            let chromaH = (height + 1) / 2
+            for row in 0 ..< chromaH {
+                let uRow = dataU.advanced(by: row * strideU)
+                let vRow = dataV.advanced(by: row * strideV)
+                let dstRow = dstUVBase.advanced(by: row * dstUVStride)
+                for col in 0 ..< chromaW where (col * 2 + 1) < dstUVStride {
+                    dstRow[col * 2] = uRow[col]
+                    dstRow[col * 2 + 1] = vRow[col]
+                }
+            }
+        }
+        return dest
+    }
+
+    private func transfer(source: CVPixelBuffer, width: Int, height: Int, format: OSType) -> CVPixelBuffer? {
+        guard width > 0, height > 0,
+              let session = ensureSession(),
+              let destination = allocateBuffer(width: width, height: height, format: format)
+        else { return nil }
+
+        let status = VTPixelTransferSessionTransferImage(session, from: source, to: destination)
+        guard status == noErr else {
+            metalLog.error("VTPixelTransferSessionTransferImage failed (\(PrismVideoPixelFormat.fourCCString(CVPixelBufferGetPixelFormatType(source))) -> \(PrismVideoPixelFormat.fourCCString(format))): \(status)")
+            return nil
+        }
+        CVBufferPropagateAttachments(source, destination)
+        return destination
+    }
+
+    private func ensureSession() -> VTPixelTransferSession? {
+        state.withLock { s in
+            if let existing = s.transferSession { return existing }
+            var created: VTPixelTransferSession?
+            guard VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &created) == noErr,
+                  let created
+            else { return nil }
+            VTSessionSetProperty(created, key: kVTPixelTransferPropertyKey_RealTime, value: kCFBooleanTrue)
+            s.transferSession = created
+            return created
+        }
+    }
+
+    private func allocateBuffer(width: Int, height: Int, format: OSType) -> CVPixelBuffer? {
+        let pool: CVPixelBufferPool? = state.withLock { s in
+            let key = PoolKey(width: width, height: height, format: format)
+            if let existing = s.pools[key] { return existing }
+            let attrs: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: NSNumber(value: format),
+                kCVPixelBufferWidthKey: width,
+                kCVPixelBufferHeightKey: height,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+                kCVPixelBufferMetalCompatibilityKey: true,
+            ]
+            let poolAttrs: [CFString: Any] = [kCVPixelBufferPoolMinimumBufferCountKey: 3]
+            var created: CVPixelBufferPool?
+            guard CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, attrs as CFDictionary, &created) == kCVReturnSuccess,
+                  let created
+            else { return nil }
+            if s.pools.count >= 4 { s.pools.removeAll(keepingCapacity: true) }
+            s.pools[key] = created
+            return created
+        }
+        guard let pool else { return nil }
+        var outBuffer: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outBuffer) == kCVReturnSuccess else {
+            return nil
+        }
+        return outBuffer
+    }
+}
 
 private final class UncheckedBox<T>: @unchecked Sendable {
     let value: T
@@ -43,6 +187,8 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
     private let rgbPipeline: MTLRenderPipelineState
     private let selfTestPipeline: MTLRenderPipelineState
 
+    private let textureCacheLock = Mutex<Bool>(false)
+    private let pixelNormalizer = PrismPixelBufferNormalizer()
     private let mailbox = Mutex<DecodedPixelFrame?>(nil)
     private let layerLock = Mutex<UncheckedBox<CAMetalLayer>?>(nil)
     private let configLock = Mutex<StreamQualityConfig>(StreamQualityConfig())
@@ -212,7 +358,7 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             )
             recordRenderedFrame(width: Int(drawableSize.width), height: Int(drawableSize.height), is10Bit: true, isHDR: true, metalFX: false)
         } else if let frame {
-            let usedMetalFX = encodePixelFramePass(
+            let outcome = encodePixelFramePass(
                 frame: frame,
                 drawable: drawable,
                 commandBuffer: commandBuffer,
@@ -220,11 +366,11 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 drawableSize: drawableSize
             )
             recordRenderedFrame(
-                width: frame.width,
-                height: frame.height,
-                is10Bit: frame.is10Bit,
+                width: outcome.width,
+                height: outcome.height,
+                is10Bit: outcome.is10Bit,
                 isHDR: frame.isHDR,
-                metalFX: usedMetalFX
+                metalFX: outcome.usedMetalFX
             )
         }
 
@@ -264,18 +410,23 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         commandBuffer: MTLCommandBuffer,
         edrHeadroom: Double,
         drawableSize: CGSize
-    ) -> Bool {
-        guard let textureCache else { return false }
-        let pixelBuffer = frame.pixelBuffer
+    ) -> (usedMetalFX: Bool, is10Bit: Bool, width: Int, height: Int) {
+        guard let textureCache else { return (false, frame.is10Bit, frame.width, frame.height) }
+        let pixelBuffer = pixelNormalizer.ensureDirectMetalBuffer(from: frame.pixelBuffer) ?? frame.pixelBuffer
+        let renderedFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
         let planeCount = CVPixelBufferGetPlaneCount(pixelBuffer)
+        let actualIs10Bit = PrismVideoPixelFormat.isDirectMetalBiPlanar10Bit(renderedFormat)
+        let srcW = CVPixelBufferGetWidth(pixelBuffer)
+        let srcH = CVPixelBufferGetHeight(pixelBuffer)
+        let viewport = Self.aspectFitViewport(sourceWidth: srcW, sourceHeight: srcH, drawableSize: drawableSize)
 
         if planeCount >= 2 {
             let lumaW = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
             let lumaH = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
             let chromaW = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
             let chromaH = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
-            let lumaFormat: MTLPixelFormat = frame.is10Bit ? .r16Unorm : .r8Unorm
-            let chromaFormat: MTLPixelFormat = frame.is10Bit ? .rg16Unorm : .rg8Unorm
+            let lumaFormat: MTLPixelFormat = actualIs10Bit ? .r16Unorm : .r8Unorm
+            let chromaFormat: MTLPixelFormat = actualIs10Bit ? .rg16Unorm : .rg8Unorm
 
             var cvLuma: CVMetalTexture?
             var cvChroma: CVMetalTexture?
@@ -288,19 +439,19 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             let cvLuma, let cvChroma,
             let lumaTex = CVMetalTextureGetTexture(cvLuma),
             let chromaTex = CVMetalTextureGetTexture(cvChroma)
-            else { return false }
+            else { return (false, actualIs10Bit, srcW, srcH) }
 
             let quality = configLock.withLock { $0 }
-            let targetW = Int(drawableSize.width)
-            let targetH = Int(drawableSize.height)
+            let targetW = max(2, Int(viewport.width.rounded()))
+            let targetH = max(2, Int(viewport.height.rounded()))
 
             #if canImport(MetalFX)
             if quality.enableMetalFXUpscaling,
-               targetW > frame.width,
-               targetH > frame.height,
+               targetW > srcW,
+               targetH > srcH,
                let (scaler, intermediate, upscaled) = ensureMetalFXScaler(
-                   inputWidth: frame.width,
-                   inputHeight: frame.height,
+                   inputWidth: srcW,
+                   inputHeight: srcH,
                    outputWidth: targetW,
                    outputHeight: targetH
                )
@@ -310,7 +461,7 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 rp.colorAttachments[0].loadAction = .dontCare
                 rp.colorAttachments[0].storeAction = .store
                 if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: rp) {
-                    encodeYUVDraw(encoder: enc, luma: lumaTex, chroma: chromaTex, frame: frame, edrHeadroom: edrHeadroom)
+                    encodeYUVDraw(encoder: enc, luma: lumaTex, chroma: chromaTex, pixelBuffer: pixelBuffer, frame: frame, edrHeadroom: edrHeadroom)
                     enc.endEncoding()
                 }
                 scaler.colorTexture = intermediate
@@ -319,26 +470,32 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
 
                 let blitRP = MTLRenderPassDescriptor()
                 blitRP.colorAttachments[0].texture = drawable.texture
-                blitRP.colorAttachments[0].loadAction = .dontCare
+                blitRP.colorAttachments[0].loadAction = .clear
+                blitRP.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
                 blitRP.colorAttachments[0].storeAction = .store
                 if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: blitRP) {
+                    enc.setViewport(viewport)
                     enc.setRenderPipelineState(rgbPipeline)
                     enc.setFragmentTexture(upscaled, index: 0)
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                     enc.endEncoding()
                 }
-                return true
+                return (true, actualIs10Bit, srcW, srcH)
             }
             #endif
 
             let rp = MTLRenderPassDescriptor()
             rp.colorAttachments[0].texture = drawable.texture
             rp.colorAttachments[0].loadAction = .clear
+            rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
             rp.colorAttachments[0].storeAction = .store
-            guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: rp) else { return false }
-            encodeYUVDraw(encoder: enc, luma: lumaTex, chroma: chromaTex, frame: frame, edrHeadroom: edrHeadroom)
+            guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: rp) else {
+                return (false, actualIs10Bit, srcW, srcH)
+            }
+            enc.setViewport(viewport)
+            encodeYUVDraw(encoder: enc, luma: lumaTex, chroma: chromaTex, pixelBuffer: pixelBuffer, frame: frame, edrHeadroom: edrHeadroom)
             enc.endEncoding()
-            return false
+            return (false, actualIs10Bit, srcW, srcH)
         } else {
             let w = CVPixelBufferGetWidth(pixelBuffer)
             let h = CVPixelBufferGetHeight(pixelBuffer)
@@ -347,25 +504,57 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 kCFAllocatorDefault, textureCache, pixelBuffer, nil, .bgra8Unorm, w, h, 0, &cvTex
             ) == kCVReturnSuccess,
             let cvTex, let tex = CVMetalTextureGetTexture(cvTex)
-            else { return false }
+            else { return (false, false, w, h) }
 
             let rp = MTLRenderPassDescriptor()
             rp.colorAttachments[0].texture = drawable.texture
             rp.colorAttachments[0].loadAction = .clear
+            rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
             rp.colorAttachments[0].storeAction = .store
-            guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: rp) else { return false }
+            guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: rp) else {
+                return (false, false, w, h)
+            }
+            enc.setViewport(viewport)
             enc.setRenderPipelineState(rgbPipeline)
             enc.setFragmentTexture(tex, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
-            return false
+            return (false, false, w, h)
         }
+    }
+
+    private static func aspectFitViewport(sourceWidth: Int, sourceHeight: Int, drawableSize: CGSize) -> MTLViewport {
+        let dw = max(Double(drawableSize.width), 2.0)
+        let dh = max(Double(drawableSize.height), 2.0)
+        guard sourceWidth > 0, sourceHeight > 0 else {
+            return MTLViewport(originX: 0, originY: 0, width: dw, height: dh, znear: 0, zfar: 1)
+        }
+        let srcAspect = Double(sourceWidth) / Double(sourceHeight)
+        let dstAspect = dw / dh
+        let w: Double
+        let h: Double
+        if dstAspect > srcAspect {
+            h = dh
+            w = dh * srcAspect
+        } else {
+            w = dw
+            h = dw / srcAspect
+        }
+        return MTLViewport(
+            originX: (dw - w) * 0.5,
+            originY: (dh - h) * 0.5,
+            width: w,
+            height: h,
+            znear: 0,
+            zfar: 1
+        )
     }
 
     private func encodeYUVDraw(
         encoder: MTLRenderCommandEncoder,
         luma: MTLTexture,
         chroma: MTLTexture,
+        pixelBuffer: CVPixelBuffer,
         frame: DecodedPixelFrame,
         edrHeadroom: Double
     ) {
@@ -373,35 +562,67 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         encoder.setFragmentTexture(luma, index: 0)
         encoder.setFragmentTexture(chroma, index: 1)
 
-        var uniforms = makeYUVUniforms(frame: frame, edrHeadroom: edrHeadroom)
+        var uniforms = makeYUVUniforms(pixelBuffer: pixelBuffer, frame: frame, edrHeadroom: edrHeadroom)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<YUVUniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     }
 
-    private func makeYUVUniforms(frame: DecodedPixelFrame, edrHeadroom: Double) -> YUVUniforms {
+    private func makeYUVUniforms(
+        pixelBuffer: CVPixelBuffer,
+        frame: DecodedPixelFrame,
+        edrHeadroom: Double
+    ) -> YUVUniforms {
+        let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        let is10Bit = PrismVideoPixelFormat.isDirectMetalBiPlanar10Bit(fmt)
+        let isFullRange = PrismVideoPixelFormat.isFullRange(fmt)
+        let ycbcrMatrixAttachment = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil) as? String
+        let isBT2020 = frame.colorSpace == .hdr10PQ
+            || frame.colorSpace == .hdrHLG
+            || ycbcrMatrixAttachment == (kCVImageBufferYCbCrMatrix_ITU_R_2020 as String)
+
         let transferMode: Int32 = switch frame.colorSpace {
         case .hdr10PQ: 1
         case .hdrHLG: 2
         case .sdr709, .linearP3: 0
         }
-        // BT.2020 video-range or BT.709 video-range matrix (column-major for simd_float3x3)
-        let matrix: simd_float3x3 = if frame.colorSpace == .hdr10PQ || frame.colorSpace == .hdrHLG {
+
+        let yOffset: Float
+        let yScale: Float
+        let cOffset: Float
+        let cScaleFactor: Float
+        if isFullRange {
+            yOffset = 0.0
+            yScale = 1.0
+            cOffset = is10Bit ? (32768.0 / 65535.0) : (128.0 / 255.0)
+            cScaleFactor = 1.0
+        } else if is10Bit {
+            yOffset = 4096.0 / 65535.0
+            yScale = 65535.0 / 56064.0
+            cOffset = 32768.0 / 65535.0
+            cScaleFactor = 65535.0 / 57344.0
+        } else {
+            yOffset = 16.0 / 255.0
+            yScale = 255.0 / 219.0
+            cOffset = 128.0 / 255.0
+            cScaleFactor = 255.0 / 224.0
+        }
+
+        let matrix: simd_float3x3 = if isBT2020 {
             simd_float3x3(
-                SIMD3<Float>(1.164384, 1.164384, 1.164384),
-                SIMD3<Float>(0.0, -0.187326, 2.141772),
-                SIMD3<Float>(1.678674, -0.650424, 0.0)
+                SIMD3<Float>(yScale, yScale, yScale),
+                SIMD3<Float>(0.0, -0.164553 * cScaleFactor, 1.881400 * cScaleFactor),
+                SIMD3<Float>(1.474600 * cScaleFactor, -0.571353 * cScaleFactor, 0.0)
             )
         } else {
             simd_float3x3(
-                SIMD3<Float>(1.164384, 1.164384, 1.164384),
-                SIMD3<Float>(0.0, -0.213249, 2.112402),
-                SIMD3<Float>(1.792741, -0.532909, 0.0)
+                SIMD3<Float>(yScale, yScale, yScale),
+                SIMD3<Float>(0.0, -0.187324 * cScaleFactor, 1.855600 * cScaleFactor),
+                SIMD3<Float>(1.574800 * cScaleFactor, -0.468124 * cScaleFactor, 0.0)
             )
         }
-        let offset = SIMD3<Float>(16.0 / 255.0, 0.5, 0.5)
         return YUVUniforms(
             matrix: matrix,
-            offset: offset,
+            offset: SIMD3<Float>(yOffset, cOffset, cOffset),
             transferMode: transferMode,
             edrHeadroom: Float(max(edrHeadroom, 1.0))
         )
@@ -491,6 +712,7 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
 /// Bridges LiveKitWebRTC video track output directly into `VideoFrameSink`.
 public final nonisolated class PrismRTCVideoRendererAdapter: NSObject, LKRTCVideoRenderer, @unchecked Sendable {
     private let sink: any VideoFrameSink
+    private let normalizer = PrismPixelBufferNormalizer()
 
     public init(sink: any VideoFrameSink) {
         self.sink = sink
@@ -507,13 +729,30 @@ public final nonisolated class PrismRTCVideoRendererAdapter: NSObject, LKRTCVide
     }
 
     public func renderFrame(_ frame: LKRTCVideoFrame?) {
-        guard let frame,
-              let cvBuffer = (frame.buffer as? LKRTCCVPixelBuffer)?.pixelBuffer
-        else { return }
+        guard let frame else { return }
+
+        let cvBuffer: CVPixelBuffer
+        if let nativeBuffer = (frame.buffer as? LKRTCCVPixelBuffer)?.pixelBuffer {
+            cvBuffer = nativeBuffer
+        } else {
+            let i420 = frame.buffer.toI420()
+            guard let converted = normalizer.convertPlanarI420ToNV12(
+                width: Int(i420.width),
+                height: Int(i420.height),
+                dataY: i420.dataY,
+                strideY: Int(i420.strideY),
+                dataU: i420.dataU,
+                strideU: Int(i420.strideU),
+                dataV: i420.dataV,
+                strideV: Int(i420.strideV)
+            ) else {
+                return
+            }
+            cvBuffer = converted
+        }
 
         let fmt = CVPixelBufferGetPixelFormatType(cvBuffer)
-        let is10Bit = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        let is10Bit = PrismVideoPixelFormat.isLikely10Bit(fmt, pixelBuffer: cvBuffer)
 
         let transfer = CVBufferCopyAttachment(cvBuffer, kCVImageBufferTransferFunctionKey, nil) as? String
         let colorSpace: PixelColorSpace

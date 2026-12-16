@@ -104,25 +104,32 @@ public final nonisolated class PrismAV1Decoder: NSObject, LKRTCVideoDecoder, @un
 
     private func createSession(format: CMVideoFormatDescription) -> Bool {
         let specification = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true]
-        let attributes: [CFString: Any] = [
-            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
-            kCVPixelBufferMetalCompatibilityKey: true,
-        ]
-        var newSession: VTDecompressionSession?
-        let status = VTDecompressionSessionCreate(
-            allocator: kCFAllocatorDefault,
-            formatDescription: format,
-            decoderSpecification: specification as CFDictionary,
-            imageBufferAttributes: attributes as CFDictionary,
-            outputCallback: nil,
-            decompressionSessionOut: &newSession
-        )
-        guard status == noErr, let newSession else {
-            return false
+        let bitstream = PrismVideoPixelFormat.inspectBitstream(from: format)
+        let candidates = PrismVideoPixelFormat.preferredUncompressedMetalFormats(for: bitstream)
+        for pixelFormat in candidates {
+            let attributes: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: NSNumber(value: pixelFormat),
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+                kCVPixelBufferMetalCompatibilityKey: true,
+            ]
+            var newSession: VTDecompressionSession?
+            let status = VTDecompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                formatDescription: format,
+                decoderSpecification: specification as CFDictionary,
+                imageBufferAttributes: attributes as CFDictionary,
+                outputCallback: nil,
+                decompressionSessionOut: &newSession
+            )
+            if status == noErr, let newSession {
+                VTSessionSetProperty(newSession, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+                session = newSession
+                av1Log.info("AV1 VTDecompressionSession created with pixelFormat=\(PrismVideoPixelFormat.fourCCString(pixelFormat)) bitDepth=\(bitstream.bitDepth)")
+                return true
+            }
         }
-        VTSessionSetProperty(newSession, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        session = newSession
-        return true
+        av1Log.error("AV1 VTDecompressionSessionCreate failed for all uncompressed Metal pixel formats")
+        return false
     }
 
     private func destroySession() {

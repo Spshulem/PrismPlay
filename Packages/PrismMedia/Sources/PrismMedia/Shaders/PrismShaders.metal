@@ -61,18 +61,18 @@ static inline float3 bt709ToLinear(float3 srgb) {
 
 static inline float3 bt2020ToDisplayP3(float3 c) {
     const float3x3 m = float3x3(
-        float3( 1.343578, -0.282179, -0.061399),
-        float3(-0.065297,  1.075788, -0.010490),
-        float3( 0.002821, -0.019598,  1.016776)
+        float3( 1.343578, -0.065297,  0.002821),
+        float3(-0.282179,  1.075788, -0.019598),
+        float3(-0.061399, -0.010490,  1.016776)
     );
     return m * c;
 }
 
 static inline float3 bt709ToDisplayP3(float3 c) {
     const float3x3 m = float3x3(
-        float3(0.822462, 0.177538, 0.000000),
-        float3(0.033194, 0.966806, 0.000000),
-        float3(0.017083, 0.072397, 0.910520)
+        float3(0.822462, 0.033194, 0.017083),
+        float3(0.177538, 0.966806, 0.072397),
+        float3(0.000000, 0.000000, 0.910520)
     );
     return m * c;
 }

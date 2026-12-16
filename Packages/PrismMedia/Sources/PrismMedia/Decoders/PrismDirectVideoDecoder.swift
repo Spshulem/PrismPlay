@@ -177,28 +177,34 @@ public final nonisolated class PrismDirectVideoDecoder: @unchecked Sendable {
         if let existing = stateLock.withLock({ $0.session }) {
             return existing
         }
-        let attributes: [CFString: Any] = [
-            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
-            kCVPixelBufferMetalCompatibilityKey: true,
-        ]
-        var newSession: VTDecompressionSession?
-        let status = VTDecompressionSessionCreate(
-            allocator: kCFAllocatorDefault,
-            formatDescription: format,
-            decoderSpecification: nil,
-            imageBufferAttributes: attributes as CFDictionary,
-            outputCallback: nil,
-            decompressionSessionOut: &newSession
-        )
-        guard status == noErr, let newSession else {
-            directDecoderLog.error("Direct VTDecompressionSessionCreate failed (\(self.codec.rawValue)): \(status)")
-            return nil
+        let bitstream = PrismVideoPixelFormat.inspectBitstream(from: format)
+        let candidates = PrismVideoPixelFormat.preferredUncompressedMetalFormats(for: bitstream)
+        for pixelFormat in candidates {
+            let attributes: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: NSNumber(value: pixelFormat),
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+                kCVPixelBufferMetalCompatibilityKey: true,
+            ]
+            var newSession: VTDecompressionSession?
+            let status = VTDecompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                formatDescription: format,
+                decoderSpecification: nil,
+                imageBufferAttributes: attributes as CFDictionary,
+                outputCallback: nil,
+                decompressionSessionOut: &newSession
+            )
+            if status == noErr, let newSession {
+                VTSessionSetProperty(newSession, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+                stateLock.withLock { state in
+                    state.session = newSession
+                }
+                directDecoderLog.info("Direct VTDecompressionSession created (\(self.codec.rawValue)) pixelFormat=\(PrismVideoPixelFormat.fourCCString(pixelFormat))")
+                return newSession
+            }
         }
-        VTSessionSetProperty(newSession, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        stateLock.withLock { state in
-            state.session = newSession
-        }
-        return newSession
+        directDecoderLog.error("Direct VTDecompressionSessionCreate failed (\(self.codec.rawValue)) for all candidate pixel formats")
+        return nil
     }
 
     private func submitSampleBuffer(
@@ -252,8 +258,7 @@ public final nonisolated class PrismDirectVideoDecoder: @unchecked Sendable {
 
     public static func makeDecodedFrame(pixelBuffer: CVPixelBuffer, timestampNs: Int64) -> DecodedPixelFrame {
         let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
-        let is10Bit = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        let is10Bit = PrismVideoPixelFormat.isLikely10Bit(fmt, pixelBuffer: pixelBuffer)
 
         let transfer = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil) as? String
         let colorSpace: PixelColorSpace

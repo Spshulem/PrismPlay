@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 import Testing
 @testable import PrismMedia
@@ -55,5 +56,53 @@ struct PrismMediaTests {
         #expect(nalus.map(\.type) == [7, 8, 5])
         decoder.invalidate()
         #expect(!decoder.hasConfiguredFormat)
+    }
+
+    @Test("PrismVideoPixelFormat inspects hvcC/av1C bitstreams and selects uncompressed Metal formats")
+    func pixelFormatInspectionAndMetalSelection() {
+        var hvcC = Data(repeating: 0, count: 19)
+        hvcC[16] = 0x01 // 4:2:0
+        hvcC[17] = 0x02 // bitDepthLumaMinus8 = 2 -> 10-bit
+        let hevc10 = PrismVideoPixelFormat.inspectHEVC(hvcC: hvcC)
+        #expect(hevc10.isTenBit)
+        #expect(hevc10.bitDepth == 10)
+        #expect(hevc10.chroma == .yuv420)
+        let hevcFormats = PrismVideoPixelFormat.preferredUncompressedMetalFormats(for: hevc10)
+        #expect(hevcFormats.first == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        #expect(hevcFormats.allSatisfy { PrismVideoPixelFormat.isDirectMetalSupported($0) })
+
+        // av1C byte 2: high_bitdepth (0x40), !subsampling_x & !subsampling_y -> 10-bit 4:4:4
+        let av1C = Data([0x81, 0x00, 0x40])
+        let av1_10_444 = PrismVideoPixelFormat.inspectAV1(av1C: av1C)
+        #expect(av1_10_444.isTenBit)
+        #expect(av1_10_444.chroma == .yuv444)
+        let av1Formats = PrismVideoPixelFormat.preferredUncompressedMetalFormats(for: av1_10_444)
+        #expect(av1Formats.first == kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange)
+        #expect(av1Formats.allSatisfy { PrismVideoPixelFormat.isDirectMetalSupported($0) })
+
+        #expect(PrismVideoPixelFormat.isDirectMetalSupported(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange))
+        #expect(PrismVideoPixelFormat.isDirectMetalSupported(kCVPixelFormatType_420YpCbCr10BiPlanarFullRange))
+        #expect(!PrismVideoPixelFormat.isDirectMetalSupported(kCVPixelFormatType_420YpCbCr8Planar))
+    }
+
+    @Test("PrismPixelBufferNormalizer converts 3-plane YUV420p CVPixelBuffer into direct Metal biplanar buffer")
+    func pixelNormalizerConverts3PlaneToBiPlanar() throws {
+        var planarBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            64,
+            64,
+            kCVPixelFormatType_420YpCbCr8Planar,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary,
+            &planarBuffer
+        )
+        #expect(status == kCVReturnSuccess)
+        let src = try #require(planarBuffer)
+
+        let normalizer = PrismPixelBufferNormalizer()
+        let out = try #require(normalizer.ensureDirectMetalBuffer(from: src))
+        let outFmt = CVPixelBufferGetPixelFormatType(out)
+        #expect(PrismVideoPixelFormat.isDirectMetalSupported(outFmt))
+        #expect(CVPixelBufferGetPlaneCount(out) == 2)
     }
 }
