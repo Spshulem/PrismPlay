@@ -15,88 +15,101 @@ public struct HomeHubView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                heroBanner
-                capabilitiesStrip
-                if !model.favoriteItems.isEmpty {
+                if !model.visibleRecentItems.isEmpty {
+                    recentsSection
+                }
+                if !model.visibleFavoriteItems.isEmpty {
                     favoritesSection
                 }
-                providerGridSection(title: "Streaming Engines", providers: model.registry.providers)
+                providerGridSection(title: "Your Services", providers: sortedProviders)
             }
             .padding()
         }
-        .navigationTitle("PrismPlay Hub")
+        .navigationTitle("PrismPlay")
     }
 
-    private var heroBanner: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 16) {
-                    heroHeading
-                    Spacer(minLength: 12)
-                    heroCTA
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    heroHeading
-                    heroCTA
-                }
-            }
-
-            PrismGlassGroup(spacing: 8) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], alignment: .leading, spacing: 8) {
-                    PrismStatusBadge(
-                        "Display: \(model.hardwareCapabilities.maxDisplayRefreshRate) Hz",
-                        systemImage: "gauge.with.dots.needle.67percent"
-                    )
-                    PrismStatusBadge(
-                        model.hardwareCapabilities.supportsHDRDisplay ? "EDR HDR Ready" : "SDR Display",
-                        systemImage: "sun.max.fill",
-                        tint: model.hardwareCapabilities.supportsHDRDisplay ? .orange : .secondary
-                    )
-                    PrismStatusBadge(
-                        model.hardwareCapabilities.supportsMetalFX ? "MetalFX Ready" : "Direct Metal",
-                        systemImage: "wand.and.stars",
-                        tint: .purple
-                    )
-                    PrismStatusBadge(
-                        model.inputHub.connectedControllerNames.first ?? "Controllers: \(model.inputHub.connectedControllers.count)",
-                        systemImage: "gamecontroller",
-                        tint: model.inputHub.connectedControllers.isEmpty ? .secondary : .green
-                    )
-                }
-            }
-        }
-        .padding(18)
-        .prismGlassCard(cornerRadius: 20)
-    }
-
-    private var heroHeading: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Display-Matched · Up to 5K 120Hz")
-                .font(.title2.bold())
-            Text("100% MIT/Apache-2.0 unified streaming client with VideoToolbox Main10/AV1, Metal EDR, MetalFX, and GameController haptics.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+    private var sortedProviders: [any StreamingProvider] {
+        model.registry.providers.sorted { lhs, rhs in
+            let lRank = sortPriority(for: lhs)
+            let rRank = sortPriority(for: rhs)
+            if lRank != rRank { return lRank < rRank }
+            return false
         }
     }
 
-    private var heroCTA: some View {
-        Button {
-            model.startSelfTest()
-        } label: {
-            Label("Run Display HDR Test", systemImage: "play.display")
-        }
-        .prismProminentGlassButton()
+    private func sortPriority(for provider: any StreamingProvider) -> Int {
+        let isPaired = (provider as? any HostManagementCapability)?.knownHosts.contains(where: \.isPaired) ?? false
+        if provider.authState.isSignedIn || isPaired { return 0 }
+        if isWebPortalOnly(provider) { return 1 }
+        return 2
     }
 
-    private var capabilitiesStrip: some View {
+    private func isWebPortalOnly(_ provider: any StreamingProvider) -> Bool {
+        !provider.descriptor.supportsCatalog && ProviderWebPortalConfig.url(for: provider.descriptor.id) != nil
+    }
+
+    private func providerDisplayName(for providerID: ProviderID) -> String {
+        model.registry.provider(for: providerID)?.descriptor.displayName ?? providerID.rawValue
+    }
+
+    private var recentsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Target Pipeline")
-                .font(.headline)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
-                metricBox("Resolution", value: model.qualityConfig.effectiveResolutionSummary)
-                metricBox("Frame Rate", value: model.qualityConfig.frameRate.displayName)
-                metricBox("Color", value: model.qualityConfig.effectiveColorSummary)
-                metricBox("Bitrate Cap", value: "\(model.qualityConfig.maxBitrateMbps) Mbps")
+            HStack {
+                Text("Recently Played")
+                    .font(.headline)
+                Spacer()
+                Button("Clear") {
+                    model.clearRecents()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(model.visibleRecentItems) { item in
+                        let starred = model.isFavorite(item)
+                        Button {
+                            Task { await model.startStream(providerID: item.providerID, item: item) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                    Text(providerDisplayName(for: item.providerID))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Image(systemName: "play.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: 240, alignment: .leading)
+                            .prismGlassCard(cornerRadius: 14, interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                model.toggleFavorite(item)
+                            } label: {
+                                Label(
+                                    starred ? "Remove Favorite" : "Add to Favorites",
+                                    systemImage: starred ? "star.slash" : "star"
+                                )
+                            }
+                            Button(role: .destructive) {
+                                model.removeRecent(item)
+                            } label: {
+                                Label("Remove from Recents", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -107,7 +120,7 @@ public struct HomeHubView: View {
                 .font(.headline)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    ForEach(model.favoriteItems) { item in
+                    ForEach(model.visibleFavoriteItems) { item in
                         Button {
                             Task { await model.startStream(providerID: item.providerID, item: item) }
                         } label: {
@@ -129,9 +142,17 @@ public struct HomeHubView: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
+                            .frame(maxWidth: 240, alignment: .leading)
                             .prismGlassCard(cornerRadius: 14, interactive: true)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                model.toggleFavorite(item)
+                            } label: {
+                                Label("Remove Favorite", systemImage: "star.slash")
+                            }
+                        }
                     }
                 }
             }
@@ -185,6 +206,22 @@ public struct HomeHubView: View {
     private func providerCard(_ provider: any StreamingProvider) -> some View {
         let d = provider.descriptor
         let accent = Color(hex: d.accentHex)
+        let pairedHosts = (provider as? any HostManagementCapability)?.knownHosts.filter(\.isPaired) ?? []
+        let webPortalOnly = isWebPortalOnly(provider)
+        let statusColor: Color = if provider.authState.isSignedIn || !pairedHosts.isEmpty {
+            .green
+        } else if webPortalOnly {
+            .teal
+        } else {
+            .secondary.opacity(0.4)
+        }
+        let statusText: String = if webPortalOnly {
+            "Web Portal"
+        } else if !pairedHosts.isEmpty && !provider.authState.isSignedIn {
+            "\(pairedHosts.count) Paired"
+        } else {
+            provider.authState.statusLabel
+        }
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: d.sfSymbolName)
@@ -205,9 +242,9 @@ public struct HomeHubView: View {
                 .lineLimit(2)
             HStack {
                 Circle()
-                    .fill(provider.authState.isSignedIn ? .green : .secondary.opacity(0.4))
+                    .fill(statusColor)
                     .frame(width: 8, height: 8)
-                Text(provider.authState.statusLabel)
+                Text(statusText)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -219,21 +256,6 @@ public struct HomeHubView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .prismGlassCard(cornerRadius: 16, tint: accent, interactive: true)
-    }
-
-    private func metricBox(_ title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .prismGlassCard(cornerRadius: 12)
     }
 }
 

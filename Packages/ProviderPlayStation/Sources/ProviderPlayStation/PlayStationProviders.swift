@@ -342,22 +342,27 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
         guard let idx = list.firstIndex(where: { $0.id == hostID }) else {
             throw ProviderError.sessionFailed("Console not found.")
         }
-        let accountID = tokens?.accountID ?? "psn-local"
+        let accountID = tokens?.accountID ?? ""
         let paired = try await authClient.registerConsole(host: list[idx], pin: pin, accountID: accountID)
         list[idx] = paired
         try await authClient.saveConsoles(list)
         await MainActor.run { knownHosts = list }
     }
 
+    public func setManualAccountID(_ accountID: String) async {
+        await authClient.saveManualAccountID(accountID)
+    }
+
     public func removeHost(hostID: String) async {
         var list = await authClient.loadConsoles()
         list.removeAll { $0.id == hostID }
         try? await authClient.saveConsoles(list)
+        await authClient.deleteRegisteredConsole(for: hostID)
         await MainActor.run { knownHosts = list }
     }
 
-    public func wakeConsole(address: String, isPS5: Bool = true) async {
-        await authClient.sendWakeupPacket(address: address, isPS5: isPS5)
+    public func wakeConsole(address: String, hostID: String? = nil, isPS5: Bool = true) async {
+        await authClient.sendWakeupPacket(address: address, hostID: hostID, isPS5: isPS5)
     }
 
     public func fetchCatalog(query: String?) async throws -> [CatalogItem] {
@@ -393,27 +398,39 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
             throw ProviderError.notSignedIn("Add or discover a PlayStation console first.")
         }
 
+        guard let registeredConsole = await authClient.loadRegisteredConsole(for: console.id) else {
+            throw ProviderError.sessionFailed("Console is not paired yet. Open Manage & Pair Hosts and enter the 8-digit PIN from your PS5.")
+        }
+
         await stopSession()
         activeVideoSink = videoSink
         activeInputSource = inputSource
 
         await MainActor.run {
-            sessionState = .allocating(status: "Waking \(console.name)…")
+            sessionState = .allocating(status: "Waking & connecting to \(console.name)…")
             StreamAudioCoordinator.shared.configureForStreaming(enableMicrophone: quality.enableMicrophone)
         }
+        await authClient.sendWakeupPacket(address: console.hostAddress, hostID: console.id, isPS5: true)
 
         let transport = PlayStationStreamTransport(
             hostAddress: console.hostAddress,
             port: console.port,
-            registKey: console.certificateFingerprint ?? "00000000",
+            registeredConsole: registeredConsole,
             quality: quality,
             videoSink: videoSink
         )
         streamTransport = transport
         await MainActor.run { sessionState = .connecting }
-        try await transport.start { haptic in
-            inputSource.triggerHaptics(haptic)
-        }
+        try await transport.start(
+            hapticsHandler: { haptic in
+                inputSource.triggerHaptics(haptic)
+            },
+            disconnectHandler: { [weak self] reason in
+                Task { @MainActor [weak self] in
+                    self?.sessionState = .failed(reason ?? "Console disconnected.")
+                }
+            }
+        )
         gamepadToken = inputSource.addGamepadHandler { state in
             transport.sendControllerReport(state)
         }

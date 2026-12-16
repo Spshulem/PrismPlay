@@ -56,8 +56,6 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>PrismPlay discovers local consoles and game streaming hosts on your home network.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>PrismPlay optionally routes your microphone to supported cloud gaming voice channels.</string>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

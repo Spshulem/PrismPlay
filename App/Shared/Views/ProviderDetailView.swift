@@ -36,18 +36,27 @@ public struct ProviderDetailView: View {
             baseView(provider)
                 .navigationTitle(provider.descriptor.displayName)
                 .task(id: providerID) {
-                    displayMode = Self.loadSavedMode(for: providerID)
+                    if Self.isWebPortalOnly(provider) {
+                        displayMode = .webPortal
+                    } else {
+                        displayMode = Self.loadSavedMode(for: providerID)
+                    }
                     if ProviderWebPortalConfig.url(for: providerID) == nil && displayMode == .webPortal {
                         displayMode = .nativeLibrary
                     }
                     let hasHosts = (provider as? any HostManagementCapability)?.knownHosts.isEmpty == false
                     if (provider.authState.isSignedIn || hasHosts),
+                       provider.descriptor.supportsCatalog,
                        (model.catalogsByProvider[providerID] ?? []).isEmpty
                     {
                         await model.refreshCatalog(for: providerID)
                     }
                 }
                 .onChange(of: displayMode) { _, newMode in
+                    if Self.isWebPortalOnly(provider), newMode != .webPortal {
+                        displayMode = .webPortal
+                        return
+                    }
                     Self.saveMode(newMode, for: providerID)
                     if newMode != .webPortal && model.fullScreenPortalProviderID == providerID {
                         model.fullScreenPortalProviderID = nil
@@ -56,6 +65,10 @@ public struct ProviderDetailView: View {
         } else {
             ContentUnavailableView("Provider Unavailable", systemImage: "exclamationmark.triangle")
         }
+    }
+
+    private static func isWebPortalOnly(_ provider: any StreamingProvider) -> Bool {
+        !provider.descriptor.supportsCatalog && ProviderWebPortalConfig.url(for: provider.descriptor.id) != nil
     }
 
     private static func modeDefaultsKey(for providerID: ProviderID) -> String {
@@ -81,7 +94,8 @@ public struct ProviderDetailView: View {
     @ViewBuilder
     private func baseView(_ provider: any StreamingProvider) -> some View {
         let supportsPortal = ProviderWebPortalConfig.url(for: providerID) != nil
-        if displayMode == .webPortal, let portalURL = ProviderWebPortalConfig.url(for: providerID) {
+        let portalOnly = Self.isWebPortalOnly(provider)
+        if (portalOnly || displayMode == .webPortal), let portalURL = ProviderWebPortalConfig.url(for: providerID) {
             let isPortalFullScreen = model.fullScreenPortalProviderID == providerID
             Group {
                 #if os(iOS)
@@ -89,7 +103,9 @@ public struct ProviderDetailView: View {
                     Color.black.ignoresSafeArea()
                 } else {
                     VStack(spacing: 0) {
-                        pinnedHeaderBar(provider, compact: true)
+                        if !portalOnly || (provider is GFNProvider) {
+                            pinnedHeaderBar(provider, compact: true)
+                        }
                         ProviderWebPortalView(model: model, providerID: providerID, portalURL: portalURL, isFullScreen: false)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -100,7 +116,9 @@ public struct ProviderDetailView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     VStack(spacing: 0) {
-                        pinnedHeaderBar(provider, compact: true)
+                        if !portalOnly || (provider is GFNProvider) {
+                            pinnedHeaderBar(provider, compact: true)
+                        }
                         ProviderWebPortalView(model: model, providerID: providerID, portalURL: portalURL, isFullScreen: false)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -117,10 +135,12 @@ public struct ProviderDetailView: View {
                     } label: {
                         Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
-                    Button {
-                        displayMode = .nativeLibrary
-                    } label: {
-                        Label("Library", systemImage: "square.grid.2x2")
+                    if !portalOnly {
+                        Button {
+                            displayMode = .nativeLibrary
+                        } label: {
+                            Label("Library", systemImage: "square.grid.2x2")
+                        }
                     }
                 }
             }
@@ -174,8 +194,11 @@ public struct ProviderDetailView: View {
 
     @ViewBuilder
     private func pinnedHeaderBar(_ provider: any StreamingProvider, compact: Bool) -> some View {
+        let portalOnly = Self.isWebPortalOnly(provider)
         VStack(spacing: 8) {
-            modePicker
+            if !portalOnly {
+                modePicker
+            }
             if compact, let gfn = provider as? GFNProvider, gfn.authState.isSignedIn, !gfn.availableServerZones.isEmpty {
                 gfnOptionsStrip(gfn)
             }

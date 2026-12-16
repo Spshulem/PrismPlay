@@ -51,11 +51,21 @@ public struct SettingsView: View {
 
     @ViewBuilder
     private func accountRowStatus(_ provider: any StreamingProvider) -> some View {
-        PrismStatusBadge(
-            provider.authState.statusLabel,
-            systemImage: provider.authState.isSignedIn ? "checkmark.circle.fill" : "circle.dashed",
-            tint: provider.authState.isSignedIn ? .green : .secondary
-        )
+        let isWebPortalOnly = !provider.descriptor.supportsCatalog
+            && ProviderWebPortalConfig.url(for: provider.descriptor.id) != nil
+        let pairedHosts = (provider as? any HostManagementCapability)?.knownHosts.filter(\.isPaired) ?? []
+
+        if isWebPortalOnly {
+            PrismStatusBadge("Web Portal", systemImage: "globe", tint: .blue)
+        } else if !pairedHosts.isEmpty && !provider.authState.isSignedIn {
+            PrismStatusBadge("\(pairedHosts.count) Paired", systemImage: "checkmark.seal.fill", tint: .green)
+        } else {
+            PrismStatusBadge(
+                provider.authState.statusLabel,
+                systemImage: provider.authState.isSignedIn ? "checkmark.circle.fill" : "circle.dashed",
+                tint: provider.authState.isSignedIn ? .green : .secondary
+            )
+        }
         if provider.authState.isSignedIn {
             Button("Sign Out", role: .destructive) {
                 Task { await model.signOut(for: provider.descriptor.id) }

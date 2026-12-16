@@ -232,4 +232,17 @@ struct PrismMediaTests {
             #expect(finalState.videoLine.hasPrefix("m=video 9 "), Comment(rawValue: "\(label) answer line: \(finalState.videoLine)"))
         }
     }
+
+    @Test("PrismOpusAudioPlayer decodes 10ms 48kHz stereo Opus packets using native AudioToolbox")
+    func opusAudioPlayerDecodePacket() throws {
+        let player = PrismOpusAudioPlayer(sampleRate: 48_000, channels: 2, frameSize: 480)
+        #expect(player.prepareDecoder())
+        let silentOpusPacket = Data([0xF4, 0xFF, 0xFE])
+        let first = try #require(player.decodeOpusPacket(silentOpusPacket))
+        #expect(first.frameLength > 0)
+        #expect(first.format.channelCount == 2)
+        let second = try #require(player.decodeOpusPacket(silentOpusPacket))
+        #expect(second.frameLength == 480)
+        player.stop()
+    }
 }

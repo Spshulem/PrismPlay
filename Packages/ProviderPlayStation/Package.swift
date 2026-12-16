@@ -23,6 +23,9 @@ let package = Package(
                 "PrismCore",
                 "PrismMedia",
             ],
+            resources: [
+                .process("Resources"),
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

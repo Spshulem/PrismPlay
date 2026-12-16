@@ -12,18 +12,18 @@ public final class LunaProvider: NSObject, StreamingProvider, @unchecked Sendabl
     public let descriptor = ProviderDescriptor(
         id: .amazonLuna,
         displayName: "Cloud Library (Luna)",
-        shortTag: "1080p–4K · 60Hz",
-        subtitle: "Clean-room MIT LWA PKCE/Device-Code + WebRTC streaming",
+        shortTag: "1080p · 60Hz",
+        subtitle: "Stream Amazon Luna & Prime Gaming directly in PrismPlay's full-screen Web Portal",
         sfSymbolName: "waveform.path.ecg.rectangle",
         accentHex: 0x9146FF,
         maturity: .ready,
-        supportsWebOAuth: true,
-        supportsDeviceCodeAuth: true,
-        supportsCatalog: true,
+        supportsWebOAuth: false,
+        supportsDeviceCodeAuth: false,
+        supportsCatalog: false,
         supportsConsoleTargets: false,
         supportsHDR10Bit: false,
         supports120Hz: false,
-        maxResolutionLabel: "4K 60Hz"
+        maxResolutionLabel: "Web Portal"
     )
 
     @MainActor public private(set) var authState: ProviderAuthState = .signedOut

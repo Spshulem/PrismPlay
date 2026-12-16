@@ -37,6 +37,8 @@ public actor PSNAuthAndDiscoveryClient {
 
     private static let tokensKey = "provider.playstation.tokens"
     private static let consolesKey = "provider.playstation.consoles"
+    private static let registeredConsolesKey = "provider.playstation.registeredConsoles"
+    private static let manualAccountIDKey = "provider.playstation.manualAccountID"
 
     private let keychain: KeychainStore
     private let urlSession: URLSession
@@ -177,6 +179,37 @@ public actor PSNAuthAndDiscoveryClient {
         try keychain.saveCodable(entries, account: Self.consolesKey)
     }
 
+    public func loadRegisteredConsole(for hostID: String) -> PSRegisteredConsole? {
+        let map = (try? keychain.loadCodable([String: PSRegisteredConsole].self, account: Self.registeredConsolesKey)) ?? [:]
+        return map[hostID]
+    }
+
+    public func saveRegisteredConsole(_ reg: PSRegisteredConsole, for hostID: String) throws {
+        var map = (try? keychain.loadCodable([String: PSRegisteredConsole].self, account: Self.registeredConsolesKey)) ?? [:]
+        map[hostID] = reg
+        try keychain.saveCodable(map, account: Self.registeredConsolesKey)
+    }
+
+    public func deleteRegisteredConsole(for hostID: String) {
+        var map = (try? keychain.loadCodable([String: PSRegisteredConsole].self, account: Self.registeredConsolesKey)) ?? [:]
+        map.removeValue(forKey: hostID)
+        try? keychain.saveCodable(map, account: Self.registeredConsolesKey)
+    }
+
+    public func loadManualAccountID() -> PSAccountID? {
+        guard let raw = UserDefaults.standard.string(forKey: Self.manualAccountIDKey) else { return nil }
+        return PSAccountID(parsing: raw)
+    }
+
+    public func saveManualAccountID(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.manualAccountIDKey)
+        } else {
+            UserDefaults.standard.set(trimmed, forKey: Self.manualAccountIDKey)
+        }
+    }
+
     public func exchangeCode(_ code: String, verifier: String) async throws -> PSNSessionTokens {
         var req = URLRequest(url: Self.tokenEndpointURL)
         req.httpMethod = "POST"
@@ -236,9 +269,10 @@ public actor PSNAuthAndDiscoveryClient {
         }
     }
 
-    public func sendWakeupPacket(address: String, isPS5: Bool = true) {
+    public func sendWakeupPacket(address: String, hostID: String? = nil, isPS5: Bool = true) {
         let port: UInt16 = isPS5 ? 9302 : 987
-        let credentialID = loadTokens()?.accountID ?? "0000000000000000"
+        let regCred = hostID.flatMap { loadRegisteredConsole(for: $0)?.wakeupCredentialString }
+        let credentialID = regCred ?? loadTokens()?.accountID ?? "0000000000000000"
         let payload = Self.buildWakeupPacket(credentialID: credentialID, isPS5: isPS5)
 
         DispatchQueue.global(qos: .userInitiated).async {
@@ -272,25 +306,26 @@ public actor PSNAuthAndDiscoveryClient {
         guard pin.count == 8, pin.allSatisfy(\.isNumber) else {
             throw ProviderError.sessionFailed("PlayStation Remote Play registration requires an 8-digit numeric PIN.")
         }
-        let urlString = "http://\(host.hostAddress):\(host.port)/sce/rp/rp-server-regist"
-        guard let url = URL(string: urlString) else {
-            throw ProviderError.networkError("Invalid console registration URL.")
+        guard let parsedAccountID = PSAccountID(parsing: accountID)
+            ?? loadTokens().flatMap({ PSAccountID(parsing: $0.accountID) })
+            ?? loadManualAccountID()
+        else {
+            throw ProviderError.notSignedIn("Sign in to PlayStation Network (or enter your PSN Account ID when pairing) first.")
         }
-        let keyMaterial = SHA256.hash(data: Data("\(accountID):\(pin)".utf8))
-        let registFingerprint = Data(keyMaterial).prefix(16).map { String(format: "%02X", $0) }.joined()
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 8
-        request.setValue("RP-Ctrl", forHTTPHeaderField: "User-Agent")
-        request.setValue(accountID, forHTTPHeaderField: "RP-UserId")
-        request.setValue(registFingerprint, forHTTPHeaderField: "RP-RegistKey")
-        request.httpBody = Data("PIN=\(pin)\r\n".utf8)
-
-        _ = try await urlSession.data(for: request)
+        let registered = try await PSRegistrationClient.register(
+            address: host.hostAddress,
+            port: host.port > 0 ? host.port : 9295,
+            accountID: parsedAccountID,
+            pinString: pin
+        )
+        try saveRegisteredConsole(registered, for: host.id)
         var updated = host
         updated.isPaired = true
-        updated.certificateFingerprint = registFingerprint
+        updated.certificateFingerprint = registered.registKeyHeaderHex
+        if let nickname = registered.nickname, !nickname.isEmpty, updated.name.hasPrefix("PS5 (") {
+            updated.name = nickname
+        }
         return updated
     }
 

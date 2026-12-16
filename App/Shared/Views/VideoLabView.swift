@@ -1,4 +1,5 @@
 import PrismCore
+import PrismMedia
 import SwiftUI
 
 public struct VideoLabView: View {
@@ -8,8 +9,48 @@ public struct VideoLabView: View {
         self.model = model
     }
 
+    private var availableTransportModes: [StreamTransportPreference] {
+        #if DEBUG
+        StreamTransportPreference.allCases
+        #else
+        [.auto, .webrtc]
+        #endif
+    }
+
     public var body: some View {
         Form {
+            Section("Current Display & Target Pipeline") {
+                PrismGlassGroup(spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], alignment: .leading, spacing: 8) {
+                        PrismStatusBadge(
+                            "Display: \(model.hardwareCapabilities.maxDisplayRefreshRate) Hz",
+                            systemImage: "gauge.with.dots.needle.67percent"
+                        )
+                        PrismStatusBadge(
+                            model.hardwareCapabilities.supportsHDRDisplay ? "EDR HDR Ready" : "SDR Display",
+                            systemImage: "sun.max.fill",
+                            tint: model.hardwareCapabilities.supportsHDRDisplay ? .orange : .secondary
+                        )
+                        PrismStatusBadge(
+                            model.hardwareCapabilities.supportsMetalFX ? "MetalFX Ready" : "Direct Metal",
+                            systemImage: "wand.and.stars",
+                            tint: .purple
+                        )
+                        PrismStatusBadge(
+                            model.inputHub.connectedControllerNames.first ?? "Controllers: \(model.inputHub.connectedControllers.count)",
+                            systemImage: "gamecontroller",
+                            tint: model.inputHub.connectedControllers.isEmpty ? .secondary : .green
+                        )
+                    }
+                }
+                .padding(.vertical, 4)
+
+                LabeledContent("Resolved Resolution", value: model.qualityConfig.effectiveResolutionSummary)
+                LabeledContent("Frame Rate", value: model.qualityConfig.frameRate.displayName)
+                LabeledContent("Color", value: model.qualityConfig.effectiveColorSummary)
+                LabeledContent("Bitrate Cap", value: "\(model.qualityConfig.maxBitrateMbps) Mbps")
+            }
+
             Section {
                 selfTestDescription
                 selfTestLaunchButton
@@ -52,7 +93,7 @@ public struct VideoLabView: View {
                     }
                 }
                 Picker("Transport Mode", selection: $model.qualityConfig.transportPreference) {
-                    ForEach(StreamTransportPreference.allCases) { mode in
+                    ForEach(availableTransportModes) { mode in
                         Text(mode.displayName).tag(mode)
                     }
                 }

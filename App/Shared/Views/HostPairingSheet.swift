@@ -11,6 +11,7 @@ public struct HostPairingSheet: View {
     @State private var portText: String
     @State private var pinTargetHost: ManualHostEntry?
     @State private var pinInput = ""
+    @State private var accountIDInput = ""
     @State private var isBusy = false
 
     public init(model: AppViewModel, provider: any HostManagementCapability) {
@@ -142,11 +143,20 @@ public struct HostPairingSheet: View {
                     provider.descriptor.id == .playStationRemote ? "8-Digit Console PIN" : "4-Digit Sunshine PIN",
                     text: $pinInput
                 )
+                if provider.descriptor.id == .playStationRemote && !provider.authState.isSignedIn {
+                    TextField("PSN Account ID (decimal or 12-char Base64)", text: $accountIDInput)
+                }
                 Button("Pair") {
                     if let target = pinTargetHost {
                         let code = pinInput
+                        let accountOverride = accountIDInput
                         Task {
-                            await model.pairHost(for: provider.descriptor.id, hostID: target.id, pin: code)
+                            await model.pairHost(
+                                for: provider.descriptor.id,
+                                hostID: target.id,
+                                pin: code,
+                                accountIDOverride: accountOverride
+                            )
                         }
                     }
                     pinTargetHost = nil
@@ -154,7 +164,7 @@ public struct HostPairingSheet: View {
                 Button("Cancel", role: .cancel) { pinTargetHost = nil }
             } message: {
                 Text(provider.descriptor.id == .playStationRemote
-                    ? "Enter the 8-digit pairing number shown in PS5/PS4 Settings > System > Remote Play > Link Device."
+                    ? "Enter the 8-digit pairing number shown in PS5 Settings > System > Remote Play > Link Device. Sign in to PSN first or provide your PSN Account ID."
                     : "Enter the 4-digit PIN in your Sunshine / Apollo Web UI to pair this device.")
             }
         }

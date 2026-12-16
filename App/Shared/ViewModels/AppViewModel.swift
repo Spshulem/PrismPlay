@@ -36,6 +36,7 @@ public final class AppViewModel {
 
     public private(set) var catalogsByProvider: [ProviderID: [CatalogItem]] = [:]
     public private(set) var favoriteItems: [CatalogItem] = []
+    public private(set) var recentItems: [CatalogItem] = []
     public private(set) var lastInterceptedPortalItem: CatalogItem?
     public private(set) var loadingProviders: Set<ProviderID> = []
     public var searchQueries: [ProviderID: String] = [:]
@@ -58,7 +59,17 @@ public final class AppViewModel {
 
     private let qualityDefaultsKey = "prismplay.qualityConfig.v2"
     private let favoritesDefaultsKey = "prismplay.favorites.v1"
+    private let recentsDefaultsKey = "prismplay.recents.v1"
+    private let maxRecentItems = 12
     private var streamStartTask: Task<Void, Never>?
+
+    public var visibleFavoriteItems: [CatalogItem] {
+        favoriteItems.filter { registry.provider(for: $0.providerID) != nil }
+    }
+
+    public var visibleRecentItems: [CatalogItem] {
+        recentItems.filter { registry.provider(for: $0.providerID) != nil }
+    }
 
     public static func recommendedQuality(for caps: HardwareVideoCapabilities) -> StreamQualityConfig {
         let defaultBitrateMbps: Int
@@ -97,9 +108,10 @@ public final class AppViewModel {
         reg.register(XboxProvider(mode: .xboxCloud))
         reg.register(XboxProvider(mode: .xboxRemote))
         reg.register(BoosteroidProvider())
+        #if DEBUG
         reg.register(MoonlightProvider())
+        #endif
         reg.register(PlayStationRemoteProvider())
-        reg.register(PlayStationCloudProvider())
         reg.register(LunaProvider())
         self.registry = reg
         self.inputHub = UnifiedInputHub()
@@ -127,7 +139,37 @@ public final class AppViewModel {
         if let favData = UserDefaults.standard.data(forKey: favoritesDefaultsKey),
            let favDecoded = try? JSONDecoder().decode([CatalogItem].self, from: favData)
         {
-            self.favoriteItems = favDecoded
+            self.favoriteItems = favDecoded.filter { reg.provider(for: $0.providerID) != nil }
+        }
+        if let recData = UserDefaults.standard.data(forKey: recentsDefaultsKey),
+           let recDecoded = try? JSONDecoder().decode([CatalogItem].self, from: recData)
+        {
+            self.recentItems = Array(recDecoded.filter { reg.provider(for: $0.providerID) != nil }.prefix(maxRecentItems))
+        }
+    }
+
+    public func recordRecent(_ item: CatalogItem) {
+        recentItems.removeAll { $0.id == item.id && $0.providerID == item.providerID }
+        recentItems.insert(item, at: 0)
+        if recentItems.count > maxRecentItems {
+            recentItems = Array(recentItems.prefix(maxRecentItems))
+        }
+        saveRecents()
+    }
+
+    public func removeRecent(_ item: CatalogItem) {
+        recentItems.removeAll { $0.id == item.id && $0.providerID == item.providerID }
+        saveRecents()
+    }
+
+    public func clearRecents() {
+        recentItems = []
+        UserDefaults.standard.removeObject(forKey: recentsDefaultsKey)
+    }
+
+    private func saveRecents() {
+        if let encoded = try? JSONEncoder().encode(recentItems) {
+            UserDefaults.standard.set(encoded, forKey: recentsDefaultsKey)
         }
     }
 
@@ -315,10 +357,16 @@ public final class AppViewModel {
         }
     }
 
-    public func pairHost(for providerID: ProviderID, hostID: String, pin: String) async {
+    public func pairHost(for providerID: ProviderID, hostID: String, pin: String, accountIDOverride: String? = nil) async {
         guard let provider = registry.provider(for: providerID) as? any HostManagementCapability else { return }
         lastErrorMessage = nil
         do {
+            if let psRemote = provider as? PlayStationRemoteProvider,
+               let accountIDOverride,
+               !accountIDOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                await psRemote.setManualAccountID(accountIDOverride)
+            }
             try await provider.pairHost(hostID: hostID, pin: pin)
             await refreshCatalog(for: providerID)
         } catch {
@@ -338,7 +386,7 @@ public final class AppViewModel {
             if let moonlight = registry.provider(for: providerID) as? MoonlightProvider {
                 try await moonlight.wakeHost(hostID: host.id)
             } else if let psRemote = registry.provider(for: providerID) as? PlayStationRemoteProvider {
-                await psRemote.wakeConsole(address: host.hostAddress)
+                await psRemote.wakeConsole(address: host.hostAddress, hostID: host.id)
             }
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -366,6 +414,7 @@ public final class AppViewModel {
         activeStreamProviderID = providerID
         activeStreamItem = item
         isSelfTestActive = false
+        recordRecent(item)
 
         guard let renderer else {
             streamErrorMessage = "Metal rendering device unavailable on this platform."
