@@ -312,4 +312,51 @@ struct ProviderGFNTests {
         #expect(reqData["sdrHdrMode"] as? Int == 1)
         #expect(reqData["secureRTSPSupported"] as? Bool == false)
     }
+
+    @Test("GFNInputCodec negotiates v3 handshake, frames v3 gamepad/mouse/haptics, and maps HID to Windows VK")
+    func v3InputProtocolAndHIDMapping() {
+        #expect(GFNInputCodec.parseHandshakeProtocolVersion(Data([0x0E, 0x02, 0x03, 0x00])) == 3)
+        #expect(GFNInputCodec.parseHandshakeProtocolVersion(Data([0x0E, 0x00])) == 14)
+        #expect(GFNInputCodec.parseHandshakeProtocolVersion(Data([0x01, 0x00, 0x06, 0x00])) == nil)
+
+        let gpState = GamepadInputState(controllerIndex: 0, buttons: [.south], leftTrigger: 0.5)
+        let v3Gamepad = GFNInputCodec.encodeGamepad(gpState, sequence: 7, protocolVersion: 3, timestampUs: 99_000)
+        #expect(v3Gamepad.count == 54)
+        #expect(v3Gamepad[0] == 0x23)
+        #expect(v3Gamepad[9] == 0x26)
+        #expect(v3Gamepad[10] == 0)
+        #expect(v3Gamepad[11] == 0)
+        #expect(v3Gamepad[12] == 7)
+        #expect(v3Gamepad[13] == 0x21)
+        #expect(v3Gamepad[14] == 0x00)
+        #expect(v3Gamepad[15] == 38)
+        #expect(v3Gamepad[16] == 12) // legacy gamepad type byte
+
+        let v3Move = GFNInputCodec.encodeMouseEvent(.relativeMove(dx: 5, dy: -4), protocolVersion: 3, timestampUs: 100)
+        #expect(v3Move.count == 34)
+        #expect(v3Move[0] == 0x23)
+        #expect(v3Move[9] == 0x21)
+        #expect(v3Move[11] == 22)
+
+        let v3Click = GFNInputCodec.encodeMouseEvent(.button(index: 1, isDown: true), protocolVersion: 3, timestampUs: 100)
+        #expect(v3Click.count == 28)
+        #expect(v3Click[0] == 0x23)
+        #expect(v3Click[9] == 0x22)
+
+        let v3Haptics = GFNInputCodec.encodeHapticsEnabled(true, protocolVersion: 3, timestampUs: 100)
+        #expect(v3Haptics.count == 16)
+        #expect(v3Haptics[9] == 0x22)
+        #expect(v3Haptics[10] == 13)
+
+        let mappingA = GFNInputCodec.windowsKeyMapping(forHID: 0x04)
+        #expect(mappingA.vk == 0x41)
+        #expect(mappingA.scancode == 0x1E)
+        let v3KeyA = GFNInputCodec.encodeKeyboardEvent(KeyboardInputEvent(hidUsageCode: 0x04, isDown: true), protocolVersion: 3, timestampUs: 100)
+        #expect(v3KeyA.count == 28)
+        #expect(v3KeyA[9] == 0x22)
+        #expect(v3KeyA[14] == 0x00)
+        #expect(v3KeyA[15] == 0x41)
+        #expect(v3KeyA[18] == 0x00)
+        #expect(v3KeyA[19] == 0x1E)
+    }
 }

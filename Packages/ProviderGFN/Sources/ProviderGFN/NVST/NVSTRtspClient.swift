@@ -120,11 +120,11 @@ public final nonisolated class NVSTRtspClient: @unchecked Sendable {
                 target: "streamid=control/13/0",
                 headers: [
                     "Content-Type": "application/sdp",
-                    "X-NV-Video-Width": "\(quality.resolution.dimensions.width)",
-                    "X-NV-Video-Height": "\(quality.resolution.dimensions.height)",
+                    "X-NV-Video-Width": "\(quality.effectiveDimensions.width)",
+                    "X-NV-Video-Height": "\(quality.effectiveDimensions.height)",
                     "X-NV-Video-FPS": "\(quality.frameRate.rawValue)",
                     "X-NV-Video-Bitrate": "\(quality.maxBitrateKbps)",
-                    "X-NV-Video-HDR": quality.colorMode.prefersHDR ? "1" : "0",
+                    "X-NV-Video-HDR": quality.effectivePrefersHDR ? "1" : "0",
                 ]
             ),
             buildRTSP(method: "PLAY", target: target),

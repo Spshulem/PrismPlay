@@ -42,28 +42,26 @@ public struct HomeHubView: View {
             }
 
             PrismGlassGroup(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        PrismStatusBadge(
-                            "Display: \(model.hardwareCapabilities.maxDisplayRefreshRate) Hz",
-                            systemImage: "gauge.with.dots.needle.67percent"
-                        )
-                        PrismStatusBadge(
-                            model.hardwareCapabilities.supportsHDRDisplay ? "EDR HDR Ready" : "SDR Display",
-                            systemImage: "sun.max.fill",
-                            tint: model.hardwareCapabilities.supportsHDRDisplay ? .orange : .secondary
-                        )
-                        PrismStatusBadge(
-                            model.hardwareCapabilities.supportsMetalFX ? "MetalFX Ready" : "Direct Metal",
-                            systemImage: "wand.and.stars",
-                            tint: .purple
-                        )
-                        PrismStatusBadge(
-                            "Controllers: \(model.inputHub.connectedControllers.count)",
-                            systemImage: "gamecontroller",
-                            tint: model.inputHub.connectedControllers.isEmpty ? .secondary : .green
-                        )
-                    }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], alignment: .leading, spacing: 8) {
+                    PrismStatusBadge(
+                        "Display: \(model.hardwareCapabilities.maxDisplayRefreshRate) Hz",
+                        systemImage: "gauge.with.dots.needle.67percent"
+                    )
+                    PrismStatusBadge(
+                        model.hardwareCapabilities.supportsHDRDisplay ? "EDR HDR Ready" : "SDR Display",
+                        systemImage: "sun.max.fill",
+                        tint: model.hardwareCapabilities.supportsHDRDisplay ? .orange : .secondary
+                    )
+                    PrismStatusBadge(
+                        model.hardwareCapabilities.supportsMetalFX ? "MetalFX Ready" : "Direct Metal",
+                        systemImage: "wand.and.stars",
+                        tint: .purple
+                    )
+                    PrismStatusBadge(
+                        model.inputHub.connectedControllerNames.first ?? "Controllers: \(model.inputHub.connectedControllers.count)",
+                        systemImage: "gamecontroller",
+                        tint: model.inputHub.connectedControllers.isEmpty ? .secondary : .green
+                    )
                 }
             }
         }
@@ -73,7 +71,7 @@ public struct HomeHubView: View {
 
     private var heroHeading: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Native 5K · 120Hz · 10-bit HDR")
+            Text("Display-Matched · Up to 5K 120Hz")
                 .font(.title2.bold())
             Text("100% MIT/Apache-2.0 unified streaming client with VideoToolbox Main10/AV1, Metal EDR, MetalFX, and GameController haptics.")
                 .font(.subheadline)
@@ -85,7 +83,7 @@ public struct HomeHubView: View {
         Button {
             model.startSelfTest()
         } label: {
-            Label("Run 5K/120Hz HDR Test", systemImage: "play.display")
+            Label("Run Display HDR Test", systemImage: "play.display")
         }
         .prismProminentGlassButton()
     }
@@ -95,9 +93,9 @@ public struct HomeHubView: View {
             Text("Target Pipeline")
                 .font(.headline)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
-                metricBox("Resolution", value: model.qualityConfig.resolution.displayName)
+                metricBox("Resolution", value: model.qualityConfig.effectiveResolutionSummary)
                 metricBox("Frame Rate", value: model.qualityConfig.frameRate.displayName)
-                metricBox("Color", value: model.qualityConfig.colorMode.displayName)
+                metricBox("Color", value: model.qualityConfig.effectiveColorSummary)
                 metricBox("Bitrate Cap", value: "\(model.qualityConfig.maxBitrateMbps) Mbps")
             }
         }
@@ -141,11 +139,16 @@ public struct HomeHubView: View {
     }
 
     private func providerGridSection(title: String, providers: [any StreamingProvider]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        #if os(iOS)
+        let minCardWidth: CGFloat = sizeClass == .compact ? 280 : 250
+        #else
+        let minCardWidth: CGFloat = 250
+        #endif
+        return VStack(alignment: .leading, spacing: 12) {
             Text(title)
                 .font(.headline)
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: minCardWidth), spacing: 14)], spacing: 14) {
                 ForEach(providers, id: \.descriptor.id) { provider in
                     providerNavigationTarget(for: provider)
                 }
@@ -226,6 +229,7 @@ public struct HomeHubView: View {
             Text(value)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

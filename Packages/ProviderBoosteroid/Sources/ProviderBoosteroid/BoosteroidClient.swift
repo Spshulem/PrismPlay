@@ -245,10 +245,10 @@ public actor BoosteroidClient {
 
         var enqueueBody: [String: Any] = [
             "applicationId": Int(appId) ?? appId,
-            "resolution": quality.resolution.wireResolutionString,
+            "resolution": quality.effectiveWireResolution,
             "fps": quality.frameRate.rawValue,
             "bitrate": quality.maxBitrateKbps,
-            "hdr": quality.colorMode.prefersHDR,
+            "hdr": quality.effectivePrefersHDR,
         ]
         if let gw = bestGateway {
             enqueueBody["gatewayId"] = gw.id

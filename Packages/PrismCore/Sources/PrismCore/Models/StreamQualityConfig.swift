@@ -11,12 +11,25 @@ public enum StreamResolution: String, CaseIterable, Codable, Sendable, Identifia
 
     public var displayName: String {
         switch self {
-        case .auto: "Auto (Display)"
+        case .auto: "Auto (Match Display)"
         case .p1080: "1080p (1920×1080)"
         case .p1440: "1440p (2560×1440)"
         case .uhd4K: "4K (3840×2160)"
         case .uhd5K: "5K (5120×2880)"
         }
+    }
+
+    public static func recommendedAutoDimensions(displayWidth: Int, displayHeight: Int) -> (width: Int, height: Int) {
+        guard displayWidth > 0, displayHeight > 0 else { return (1920, 1080) }
+        let longSide = max(displayWidth, displayHeight)
+        let shortSide = min(displayWidth, displayHeight)
+        if longSide >= 3200 && shortSide >= 1800 {
+            return (3840, 2160)
+        }
+        if longSide >= 2400 && shortSide >= 1350 {
+            return (2560, 1440)
+        }
+        return (1920, 1080)
     }
 
     public var dimensions: (width: Int, height: Int) {
@@ -156,22 +169,28 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
     public var enableMicrophone: Bool
     public var enableVirtualGamepad: Bool
     public var transportPreference: StreamTransportPreference
+    public var displayNativeWidth: Int?
+    public var displayNativeHeight: Int?
+    public var displaySupportsHDR: Bool?
 
     public init(
-        resolution: StreamResolution = .uhd5K,
-        frameRate: StreamFrameRate = .fps120,
-        colorMode: StreamColorMode = .hdr10Bit,
-        codec: StreamVideoCodec = .hevcMain10,
+        resolution: StreamResolution = .auto,
+        frameRate: StreamFrameRate = .fps60,
+        colorMode: StreamColorMode = .auto,
+        codec: StreamVideoCodec = .auto,
         chromaSubsampling: StreamChromaSubsampling = .yuv420,
         audioChannels: StreamAudioChannels = .stereo,
-        maxBitrateMbps: Int = 75,
+        maxBitrateMbps: Int = 50,
         enableMetalFXUpscaling: Bool = true,
         lowLatencyPacing: Bool = true,
         enableHaptics: Bool = true,
         enablePointerLock: Bool = true,
         enableMicrophone: Bool = false,
         enableVirtualGamepad: Bool = false,
-        transportPreference: StreamTransportPreference = .auto
+        transportPreference: StreamTransportPreference = .auto,
+        displayNativeWidth: Int? = nil,
+        displayNativeHeight: Int? = nil,
+        displaySupportsHDR: Bool? = nil
     ) {
         self.resolution = resolution
         self.frameRate = frameRate
@@ -187,17 +206,20 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
         self.enableMicrophone = enableMicrophone
         self.enableVirtualGamepad = enableVirtualGamepad
         self.transportPreference = transportPreference
+        self.displayNativeWidth = displayNativeWidth
+        self.displayNativeHeight = displayNativeHeight
+        self.displaySupportsHDR = displaySupportsHDR
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.resolution = try container.decodeIfPresent(StreamResolution.self, forKey: .resolution) ?? .uhd5K
-        self.frameRate = try container.decodeIfPresent(StreamFrameRate.self, forKey: .frameRate) ?? .fps120
-        self.colorMode = try container.decodeIfPresent(StreamColorMode.self, forKey: .colorMode) ?? .hdr10Bit
-        self.codec = try container.decodeIfPresent(StreamVideoCodec.self, forKey: .codec) ?? .hevcMain10
+        self.resolution = try container.decodeIfPresent(StreamResolution.self, forKey: .resolution) ?? .auto
+        self.frameRate = try container.decodeIfPresent(StreamFrameRate.self, forKey: .frameRate) ?? .fps60
+        self.colorMode = try container.decodeIfPresent(StreamColorMode.self, forKey: .colorMode) ?? .auto
+        self.codec = try container.decodeIfPresent(StreamVideoCodec.self, forKey: .codec) ?? .auto
         self.chromaSubsampling = try container.decodeIfPresent(StreamChromaSubsampling.self, forKey: .chromaSubsampling) ?? .yuv420
         self.audioChannels = try container.decodeIfPresent(StreamAudioChannels.self, forKey: .audioChannels) ?? .stereo
-        let rawBitrate = try container.decodeIfPresent(Int.self, forKey: .maxBitrateMbps) ?? 75
+        let rawBitrate = try container.decodeIfPresent(Int.self, forKey: .maxBitrateMbps) ?? 50
         self.maxBitrateMbps = min(max(rawBitrate, 15), 100)
         self.enableMetalFXUpscaling = try container.decodeIfPresent(Bool.self, forKey: .enableMetalFXUpscaling) ?? true
         self.lowLatencyPacing = try container.decodeIfPresent(Bool.self, forKey: .lowLatencyPacing) ?? true
@@ -206,6 +228,53 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
         self.enableMicrophone = try container.decodeIfPresent(Bool.self, forKey: .enableMicrophone) ?? false
         self.enableVirtualGamepad = try container.decodeIfPresent(Bool.self, forKey: .enableVirtualGamepad) ?? false
         self.transportPreference = try container.decodeIfPresent(StreamTransportPreference.self, forKey: .transportPreference) ?? .auto
+        self.displayNativeWidth = try container.decodeIfPresent(Int.self, forKey: .displayNativeWidth)
+        self.displayNativeHeight = try container.decodeIfPresent(Int.self, forKey: .displayNativeHeight)
+        self.displaySupportsHDR = try container.decodeIfPresent(Bool.self, forKey: .displaySupportsHDR)
+    }
+
+    public var effectiveDimensions: (width: Int, height: Int) {
+        if resolution == .auto {
+            return StreamResolution.recommendedAutoDimensions(
+                displayWidth: displayNativeWidth ?? 1920,
+                displayHeight: displayNativeHeight ?? 1080
+            )
+        }
+        return resolution.dimensions
+    }
+
+    public var effectiveWireResolution: String {
+        let dims = effectiveDimensions
+        return "\(dims.width)x\(dims.height)"
+    }
+
+    public var effectiveResolutionSummary: String {
+        if resolution == .auto {
+            let dims = effectiveDimensions
+            return "Auto (\(dims.width)×\(dims.height))"
+        }
+        return resolution.displayName
+    }
+
+    public var effectivePrefersHDR: Bool {
+        colorMode == .auto ? (displaySupportsHDR ?? true) : colorMode.prefersHDR
+    }
+
+    public var effectiveBitDepth: Int {
+        colorMode == .auto ? ((displaySupportsHDR ?? true) ? 10 : 8) : colorMode.bitDepth
+    }
+
+    public var effectiveColorSummary: String {
+        switch colorMode {
+        case .auto:
+            (displaySupportsHDR ?? true) ? "Auto (10-bit HDR)" : "Auto (SDR)"
+        case .hdr10Bit:
+            "HDR10 (10-bit)"
+        case .sdr10Bit:
+            "SDR 10-bit"
+        case .sdr8Bit:
+            "SDR 8-bit"
+        }
     }
 
     public var maxBitrateKbps: Int {

@@ -260,7 +260,7 @@ public actor LunaAuthAndClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: [
             "gameId": gameId,
-            "resolution": quality.resolution.wireResolutionString,
+            "resolution": quality.effectiveWireResolution,
             "fps": min(quality.frameRate.rawValue, 60),
         ])
         let (data, response) = try await urlSession.data(for: req)

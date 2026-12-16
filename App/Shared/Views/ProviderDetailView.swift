@@ -22,6 +22,9 @@ public struct ProviderDetailView: View {
     @Bindable var model: AppViewModel
     public let providerID: ProviderID
     @State private var displayMode: ProviderViewMode = .nativeLibrary
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
 
     public init(model: AppViewModel, providerID: ProviderID) {
         self.model = model
@@ -325,28 +328,47 @@ public struct ProviderDetailView: View {
                 ? "Scan your local network or add a manual host IP and PIN to start streaming from \(provider.descriptor.displayName)."
                 : "Sign in with your own \(provider.descriptor.displayName) account or switch to Web Portal above.")
         } actions: {
-            HStack(spacing: 12) {
-                if hostManager != nil {
-                    Button("Manage & Pair Hosts") {
-                        model.activeHostManagementProviderID = providerID
-                    }
-                    .prismProminentGlassButton()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    signedOutActionButtons(provider, hostManager: hostManager)
                 }
-                if provider.descriptor.supportsWebOAuth {
-                    Button("Web Sign-In") {
-                        Task { await model.signInWeb(for: providerID) }
-                    }
-                    .prismSecondaryGlassButton()
-                }
-                if provider.descriptor.supportsDeviceCodeAuth {
-                    Button("Sign In with Code / QR") {
-                        Task { await model.startDeviceCodeSignIn(for: providerID) }
-                    }
-                    .prismProminentGlassButton()
+                VStack(spacing: 10) {
+                    signedOutActionButtons(provider, hostManager: hostManager)
                 }
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 240)
+        .frame(maxWidth: .infinity, minHeight: 220)
+    }
+
+    @ViewBuilder
+    private func signedOutActionButtons(_ provider: any StreamingProvider, hostManager: (any HostManagementCapability)?) -> some View {
+        if hostManager != nil {
+            Button("Manage & Pair Hosts") {
+                model.activeHostManagementProviderID = providerID
+            }
+            .prismProminentGlassButton()
+        }
+        if provider.descriptor.supportsWebOAuth {
+            Button("Web Sign-In") {
+                Task { await model.signInWeb(for: providerID) }
+            }
+            .prismSecondaryGlassButton()
+        }
+        if provider.descriptor.supportsDeviceCodeAuth {
+            Button("Sign In with Code / QR") {
+                Task { await model.startDeviceCodeSignIn(for: providerID) }
+            }
+            .prismProminentGlassButton()
+        }
+    }
+
+    private var gridColumns: [GridItem] {
+        #if os(iOS)
+        let minWidth: CGFloat = sizeClass == .compact ? 155 : 210
+        #else
+        let minWidth: CGFloat = 210
+        #endif
+        return [GridItem(.adaptive(minimum: minWidth), spacing: 12)]
     }
 
     @ViewBuilder
@@ -360,7 +382,7 @@ public struct ProviderDetailView: View {
             )
             .frame(maxWidth: .infinity, minHeight: 220)
         } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
+            LazyVGrid(columns: gridColumns, spacing: 12) {
                 ForEach(favs) { item in
                     catalogCard(item)
                 }
@@ -380,7 +402,7 @@ public struct ProviderDetailView: View {
                 description: Text("Try another search query, tap Refresh, or browse directly in Web Portal above.")
             )
         } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
+            LazyVGrid(columns: gridColumns, spacing: 12) {
                 ForEach(items) { item in
                     catalogCard(item)
                 }

@@ -426,8 +426,8 @@ public actor MoonlightHostClient {
         let uid = clientUniqueID()
         let riKey = Data((0 ..< 16).map { _ in UInt8.random(in: 0 ... 255) })
         let riKeyId = Int32.random(in: 1 ... Int32.max)
-        let hdrFlag = quality.colorMode.prefersHDR ? 1 : 0
-        let urlStr = "http://\(host.hostAddress):\(host.port)/launch?uniqueid=\(uid)&appid=\(appID)&mode=\(quality.resolution.wireResolutionString)x\(quality.frameRate.rawValue)&additionalStates=1&sops=1&rikey=\(MoonlightPairingCrypto.hexString(riKey))&rikeyid=\(riKeyId)&hdr=\(hdrFlag)"
+        let hdrFlag = quality.effectivePrefersHDR ? 1 : 0
+        let urlStr = "http://\(host.hostAddress):\(host.port)/launch?uniqueid=\(uid)&appid=\(appID)&mode=\(quality.effectiveWireResolution)x\(quality.frameRate.rawValue)&additionalStates=1&sops=1&rikey=\(MoonlightPairingCrypto.hexString(riKey))&rikeyid=\(riKeyId)&hdr=\(hdrFlag)"
         guard let url = URL(string: urlStr) else {
             throw ProviderError.sessionFailed("Unable to construct Moonlight /launch URL.")
         }

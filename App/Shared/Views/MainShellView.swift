@@ -10,9 +10,12 @@ private enum CompactNavTab: Hashable {
 
 public struct MainShellView: View {
     @Bindable var model: AppViewModel
+    @Environment(\.displayScale) private var displayScale
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var compactTab: CompactNavTab = .home
+    @State private var compactProviderPath: [ProviderID] = []
     #endif
 
     public init(model: AppViewModel) {
@@ -31,6 +34,16 @@ public struct MainShellView: View {
             splitShell
             #endif
         }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { newSize in
+            model.updateDisplaySize(points: newSize, scale: displayScale)
+        }
+        #if os(iOS)
+        .onChange(of: model.selectedTab) { _, tab in
+            syncCompactNavigation(to: tab)
+        }
+        #endif
         .sheet(item: $model.activeDeviceCodePrompt) { prompt in
             DeviceCodeAuthSheet(
                 prompt: prompt,
@@ -64,7 +77,7 @@ public struct MainShellView: View {
     }
 
     private var splitShell: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             List {
                 Section("Overview") {
                     navButton("Home Hub", systemImage: "square.grid.2x2", tab: .home)
@@ -85,6 +98,7 @@ public struct MainShellView: View {
         } detail: {
             detailContent(for: model.selectedTab)
         }
+        .navigationSplitViewStyle(.balanced)
     }
 
     private func navButton(_ title: String, systemImage: String, tab: AppNavigationTab) -> some View {
@@ -100,6 +114,21 @@ public struct MainShellView: View {
     }
 
     #if os(iOS)
+    private func syncCompactNavigation(to tab: AppNavigationTab) {
+        switch tab {
+        case .home:
+            compactTab = .home
+            compactProviderPath = []
+        case let .provider(id):
+            compactTab = .providers
+            compactProviderPath = [id]
+        case .videoLab:
+            compactTab = .videoLab
+        case .settings:
+            compactTab = .settings
+        }
+    }
+
     private var compactTabShell: some View {
         TabView(selection: $compactTab) {
             NavigationStack {
@@ -113,7 +142,7 @@ public struct MainShellView: View {
             }
             .tag(CompactNavTab.home)
 
-            NavigationStack {
+            NavigationStack(path: $compactProviderPath) {
                 List {
                     Section("Streaming Engines") {
                         ForEach(model.registry.providers, id: \.descriptor.id) { provider in

@@ -4,6 +4,7 @@ import SwiftUI
 
 public struct StreamSessionView: View {
     @Bindable var model: AppViewModel
+    @State private var topOverlayHeight: CGFloat = 120
 
     public init(model: AppViewModel) {
         self.model = model
@@ -21,8 +22,12 @@ public struct StreamSessionView: View {
             }
 
             #if os(iOS)
+            if !model.showVirtualGamepad && !model.isSelfTestActive {
+                TouchTrackpadSurface(inputHub: model.inputHub)
+                    .ignoresSafeArea()
+            }
             if model.showVirtualGamepad {
-                VirtualGamepadOverlay(inputHub: model.inputHub)
+                VirtualGamepadOverlay(inputHub: model.inputHub, topClearance: topOverlayHeight + 12)
             }
             #endif
 
@@ -31,16 +36,35 @@ public struct StreamSessionView: View {
             }
 
             VStack {
-                HStack(alignment: .top) {
-                    if model.showTelemetryHUD {
-                        telemetryHUD
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        if model.showTelemetryHUD {
+                            telemetryHUD
+                        }
+                        Spacer(minLength: 8)
+                        #if !os(visionOS)
+                        controlsBar
+                        #endif
                     }
-                    Spacer()
-                    #if !os(visionOS)
-                    controlsBar
-                    #endif
+                    VStack(alignment: .trailing, spacing: 8) {
+                        #if !os(visionOS)
+                        controlsBar
+                        #endif
+                        if model.showTelemetryHUD {
+                            telemetryHUD
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                 }
-                .padding()
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { newHeight in
+                    if abs(topOverlayHeight - newHeight) > 1 {
+                        topOverlayHeight = newHeight
+                    }
+                }
                 Spacer()
             }
         }
@@ -132,7 +156,7 @@ public struct StreamSessionView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
 
-                badge("\(model.qualityConfig.resolution.displayName) · \(model.qualityConfig.frameRate.displayName) · \(model.qualityConfig.colorMode.bitDepth)-bit")
+                badge("\(model.qualityConfig.effectiveResolutionSummary) · \(model.qualityConfig.frameRate.displayName) · \(model.qualityConfig.effectiveBitDepth)-bit")
 
                 Button("Cancel", role: .cancel) {
                     Task { await model.stopActiveStream() }
@@ -222,6 +246,8 @@ public struct StreamSessionView: View {
                 Button("Disconnect", role: .destructive) {
                     Task { await model.stopActiveStream() }
                 }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .prismProminentGlassButton()
             }
             .padding(8)
@@ -237,3 +263,39 @@ public struct StreamSessionView: View {
             .background(.white.opacity(0.18), in: Capsule())
     }
 }
+
+#if os(iOS)
+private struct TouchTrackpadSurface: View {
+    let inputHub: UnifiedInputHub
+    @State private var lastDragLocation: CGPoint?
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        let current = value.location
+                        if let previous = lastDragLocation {
+                            let dx = Int16(clamping: Int(((current.x - previous.x) * 1.8).rounded()))
+                            let dy = Int16(clamping: Int(((current.y - previous.y) * 1.8).rounded()))
+                            if dx != 0 || dy != 0 {
+                                inputHub.injectMouseEvent(.relativeMove(dx: dx, dy: dy))
+                            }
+                        }
+                        lastDragLocation = current
+                    }
+                    .onEnded { _ in
+                        lastDragLocation = nil
+                    }
+            )
+            .onTapGesture(count: 1) {
+                inputHub.injectMouseEvent(.button(index: 1, isDown: true))
+                Task {
+                    try? await Task.sleep(for: .milliseconds(45))
+                    inputHub.injectMouseEvent(.button(index: 1, isDown: false))
+                }
+            }
+    }
+}
+#endif

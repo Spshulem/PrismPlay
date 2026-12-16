@@ -22,81 +22,98 @@ public struct DeviceCodeAuthSheet: View {
     }
 
     public var body: some View {
-        VStack(spacing: 18) {
-            if let qrCGImage = Self.makeQRCodeCGImage(from: (prompt.verificationURLComplete ?? prompt.verificationURL).absoluteString) {
-                Image(decorative: qrCGImage, scale: 1.0)
-                    .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 176, height: 176)
-                    .padding(12)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .shadow(radius: 4, y: 2)
-            } else {
-                Image(systemName: "qrcode")
-                    .font(.system(size: 48))
-                    .foregroundStyle(.tint)
-            }
-
-            Text("Sign In with Code or QR")
-                .font(.title3.bold())
-
-            Text(prompt.detailText)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            HStack(spacing: 10) {
-                Text(prompt.userCode)
-                    .font(.system(size: 28, weight: .bold, design: .monospaced))
-                    .tracking(2.5)
-                    .textSelection(.enabled)
-
-                Button {
-                    copyToClipboard(prompt.userCode)
-                    copiedCode = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        copiedCode = false
-                    }
-                } label: {
-                    Image(systemName: copiedCode ? "checkmark.circle.fill" : "doc.on.doc")
+        ScrollView {
+            VStack(spacing: 16) {
+                if let qrCGImage = Self.makeQRCodeCGImage(from: (prompt.verificationURLComplete ?? prompt.verificationURL).absoluteString) {
+                    Image(decorative: qrCGImage, scale: 1.0)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 168, height: 168)
+                        .padding(10)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .shadow(radius: 4, y: 2)
+                } else {
+                    Image(systemName: "qrcode")
+                        .font(.system(size: 48))
+                        .foregroundStyle(.tint)
                 }
-                .prismSecondaryGlassButton()
-                .help("Copy code")
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .prismGlassCard(cornerRadius: 14)
 
-            PrismGlassGroup(spacing: 10) {
-                HStack(spacing: 12) {
+                Text("Sign In with Code or QR")
+                    .font(.title3.bold())
+
+                Text(prompt.detailText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+
+                HStack(spacing: 10) {
+                    Text(prompt.userCode)
+                        .font(.system(size: 26, weight: .bold, design: .monospaced))
+                        .tracking(2.0)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .textSelection(.enabled)
+
                     Button {
-                        openURL(prompt.verificationURLComplete ?? prompt.verificationURL)
+                        copyToClipboard(prompt.userCode)
+                        copiedCode = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            copiedCode = false
+                        }
                     } label: {
-                        Label("Open Verification Page", systemImage: "safari")
+                        Image(systemName: copiedCode ? "checkmark.circle.fill" : "doc.on.doc")
                     }
-                    .prismProminentGlassButton()
+                    .prismSecondaryGlassButton()
+                    .help("Copy code")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .prismGlassCard(cornerRadius: 14)
 
-                    Button("Cancel", role: .cancel, action: onCancel)
-                        .prismSecondaryGlassButton()
+                PrismGlassGroup(spacing: 10) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            authActionButtons
+                        }
+                        VStack(spacing: 10) {
+                            authActionButtons
+                        }
+                    }
+                }
+
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let remaining = max(0, Int(prompt.expiresAt.timeIntervalSince(context.date)))
+                    let mins = remaining / 60
+                    let secs = remaining % 60
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(String(format: "Waiting for approval · %d:%02d left", mins, secs))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
-
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                let remaining = max(0, Int(prompt.expiresAt.timeIntervalSince(context.date)))
-                let mins = remaining / 60
-                let secs = remaining % 60
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(String(format: "Waiting for approval · %d:%02d left", mins, secs))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
+            .padding(22)
+            .frame(maxWidth: .infinity)
         }
-        .padding(26)
-        .frame(minWidth: 360)
+        #if os(macOS)
+        .frame(minWidth: 380, minHeight: 460)
+        #endif
+    }
+
+    @ViewBuilder
+    private var authActionButtons: some View {
+        Button {
+            openURL(prompt.verificationURLComplete ?? prompt.verificationURL)
+        } label: {
+            Label("Open Verification Page", systemImage: "safari")
+        }
+        .prismProminentGlassButton()
+
+        Button("Cancel", role: .cancel, action: onCancel)
+            .prismSecondaryGlassButton()
     }
 
     private func copyToClipboard(_ value: String) {

@@ -55,9 +55,40 @@ public final class AppViewModel {
     public var showTelemetryHUD = true
     public var showVirtualGamepad = false
 
-    private let qualityDefaultsKey = "prismplay.qualityConfig.v1"
+    private let qualityDefaultsKey = "prismplay.qualityConfig.v2"
     private let favoritesDefaultsKey = "prismplay.favorites.v1"
     private var streamStartTask: Task<Void, Never>?
+
+    public static func recommendedQuality(for caps: HardwareVideoCapabilities) -> StreamQualityConfig {
+        let defaultBitrateMbps: Int
+        let defaultPointerLock: Bool
+        #if os(iOS)
+        defaultBitrateMbps = 50
+        defaultPointerLock = false
+        #else
+        defaultBitrateMbps = 75
+        defaultPointerLock = true
+        #endif
+        return StreamQualityConfig(
+            resolution: .auto,
+            frameRate: caps.maxDisplayRefreshRate >= 120 ? .fps120 : .fps60,
+            colorMode: .auto,
+            codec: .auto,
+            chromaSubsampling: .yuv420,
+            audioChannels: .stereo,
+            maxBitrateMbps: defaultBitrateMbps,
+            enableMetalFXUpscaling: caps.supportsMetalFX,
+            lowLatencyPacing: true,
+            enableHaptics: true,
+            enablePointerLock: defaultPointerLock,
+            enableMicrophone: false,
+            enableVirtualGamepad: false,
+            transportPreference: .auto,
+            displayNativeWidth: caps.displayPixelWidth,
+            displayNativeHeight: caps.displayPixelHeight,
+            displaySupportsHDR: caps.supportsHDRDisplay
+        )
+    }
 
     public init() {
         let reg = ProviderRegistry()
@@ -76,23 +107,14 @@ public final class AppViewModel {
         self.hardwareCapabilities = caps
 
         if let data = UserDefaults.standard.data(forKey: qualityDefaultsKey),
-           let decoded = try? JSONDecoder().decode(StreamQualityConfig.self, from: data)
+           var decoded = try? JSONDecoder().decode(StreamQualityConfig.self, from: data)
         {
+            decoded.displayNativeWidth = caps.displayPixelWidth
+            decoded.displayNativeHeight = caps.displayPixelHeight
+            decoded.displaySupportsHDR = caps.supportsHDRDisplay
             self.qualityConfig = decoded
         } else {
-            self.qualityConfig = StreamQualityConfig(
-                resolution: .uhd5K,
-                frameRate: caps.maxDisplayRefreshRate >= 120 ? .fps120 : .fps60,
-                colorMode: caps.supportsHDRDisplay ? .hdr10Bit : .sdr10Bit,
-                codec: .hevcMain10,
-                chromaSubsampling: .yuv420,
-                audioChannels: .stereo,
-                maxBitrateMbps: 75,
-                enableMetalFXUpscaling: caps.supportsMetalFX,
-                lowLatencyPacing: true,
-                enableHaptics: true,
-                enablePointerLock: true
-            )
+            self.qualityConfig = Self.recommendedQuality(for: caps)
         }
 
         renderer?.configure(quality: qualityConfig)
@@ -147,7 +169,27 @@ public final class AppViewModel {
 
     public func bootstrap() async {
         hardwareCapabilities = HardwareVideoCapabilities.detect()
+        qualityConfig.displayNativeWidth = hardwareCapabilities.displayPixelWidth
+        qualityConfig.displayNativeHeight = hardwareCapabilities.displayPixelHeight
+        qualityConfig.displaySupportsHDR = hardwareCapabilities.supportsHDRDisplay
         await registry.restoreAllSessions()
+    }
+
+    public func resetQualityToRecommended() {
+        hardwareCapabilities = HardwareVideoCapabilities.detect()
+        qualityConfig = Self.recommendedQuality(for: hardwareCapabilities)
+    }
+
+    public func updateDisplaySize(points: CGSize, scale: CGFloat) {
+        guard points.width > 0, points.height > 0, scale > 0 else { return }
+        let pxW = Int((points.width * scale).rounded())
+        let pxH = Int((points.height * scale).rounded())
+        let longSide = max(pxW, pxH)
+        let shortSide = min(pxW, pxH)
+        if qualityConfig.displayNativeWidth != longSide || qualityConfig.displayNativeHeight != shortSide {
+            qualityConfig.displayNativeWidth = longSide
+            qualityConfig.displayNativeHeight = shortSide
+        }
     }
 
     public func signInWeb(for providerID: ProviderID) async {

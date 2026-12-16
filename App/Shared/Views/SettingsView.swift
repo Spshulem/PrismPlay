@@ -12,19 +12,18 @@ public struct SettingsView: View {
         Form {
             Section("Connected Accounts & Hosts") {
                 ForEach(model.registry.providers, id: \.descriptor.id) { provider in
-                    HStack {
-                        Label(provider.descriptor.displayName, systemImage: provider.descriptor.sfSymbolName)
-                        Spacer()
-                        PrismStatusBadge(
-                            provider.authState.statusLabel,
-                            systemImage: provider.authState.isSignedIn ? "checkmark.circle.fill" : "circle.dashed",
-                            tint: provider.authState.isSignedIn ? .green : .secondary
-                        )
-                        if provider.authState.isSignedIn {
-                            Button("Sign Out", role: .destructive) {
-                                Task { await model.signOut(for: provider.descriptor.id) }
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Label(provider.descriptor.displayName, systemImage: provider.descriptor.sfSymbolName)
+                            Spacer()
+                            accountRowStatus(provider)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(provider.descriptor.displayName, systemImage: provider.descriptor.sfSymbolName)
+                                .font(.subheadline.weight(.medium))
+                            HStack {
+                                accountRowStatus(provider)
                             }
-                            .prismSecondaryGlassButton()
                         }
                     }
                 }
@@ -48,6 +47,21 @@ public struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Settings & Licenses")
+    }
+
+    @ViewBuilder
+    private func accountRowStatus(_ provider: any StreamingProvider) -> some View {
+        PrismStatusBadge(
+            provider.authState.statusLabel,
+            systemImage: provider.authState.isSignedIn ? "checkmark.circle.fill" : "circle.dashed",
+            tint: provider.authState.isSignedIn ? .green : .secondary
+        )
+        if provider.authState.isSignedIn {
+            Button("Sign Out", role: .destructive) {
+                Task { await model.signOut(for: provider.descriptor.id) }
+            }
+            .prismSecondaryGlassButton()
+        }
     }
 
     private func loadNoticesText() -> String {

@@ -128,7 +128,7 @@ public nonisolated enum GFNSDPMunger {
         icePwd: String,
         dtlsFingerprint: String
     ) -> String {
-        let dims = quality.resolution.dimensions
+        let dims = quality.effectiveDimensions
         let maxBitrate = quality.maxBitrateKbps
         let minBitrate = max(5000, maxBitrate * 35 / 100)
         let initialBitrate = max(minBitrate, maxBitrate * 70 / 100)
@@ -161,7 +161,7 @@ public nonisolated enum GFNSDPMunger {
             "a=vqos.bw.maximumBitrateKbps:\(maxBitrate)",
             "a=vqos.bw.minimumBitrateKbps:\(minBitrate)",
             "a=vqos.bw.peakBitrateKbps:\(maxBitrate)",
-            "a=video.bitDepth:\(quality.colorMode.bitDepth)",
+            "a=video.bitDepth:\(quality.effectiveBitDepth)",
             "a=video.chromaFormat:\(chroma)",
             "m=audio 0 RTP/AVP",
             "a=msid:audio",

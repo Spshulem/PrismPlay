@@ -77,9 +77,9 @@ public final nonisolated class PlayStationStreamTransport: @unchecked Sendable {
         request.timeoutInterval = 12
         request.setValue("RP-Ctrl", forHTTPHeaderField: "User-Agent")
         request.setValue(registKey, forHTTPHeaderField: "RP-RegistKey")
-        request.setValue(quality.resolution.wireResolutionString, forHTTPHeaderField: "RP-Resolution")
+        request.setValue(quality.effectiveWireResolution, forHTTPHeaderField: "RP-Resolution")
         request.setValue("\(quality.frameRate.rawValue)", forHTTPHeaderField: "RP-FPS")
-        request.setValue(quality.colorMode.prefersHDR ? "1" : "0", forHTTPHeaderField: "RP-HDR")
+        request.setValue(quality.effectivePrefersHDR ? "1" : "0", forHTTPHeaderField: "RP-HDR")
 
         let (_, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 {

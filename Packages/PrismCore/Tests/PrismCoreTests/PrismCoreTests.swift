@@ -4,20 +4,38 @@ import Testing
 
 @Suite("PrismCore Tests")
 struct PrismCoreTests {
-    @Test("StreamQualityConfig clamps bitrate and computes 5K dimensions")
+    @Test("StreamQualityConfig clamps bitrate and computes 5K and Auto dimensions")
     func qualityConfigClamping() {
         let low = StreamQualityConfig(resolution: .uhd5K, frameRate: .fps120, colorMode: .hdr10Bit, maxBitrateMbps: 1)
         #expect(low.maxBitrateMbps == 15)
         #expect(low.maxBitrateKbps == 15_000)
         #expect(low.resolution.dimensions.width == 5120)
         #expect(low.resolution.dimensions.height == 2880)
-        #expect(low.resolution.wireResolutionString == "5120x2880")
-        #expect(low.colorMode.bitDepth == 10)
+        #expect(low.effectiveWireResolution == "5120x2880")
+        #expect(low.effectiveBitDepth == 10)
 
         let high = StreamQualityConfig(maxBitrateMbps: 999)
+        #expect(high.resolution == .auto)
+        #expect(high.colorMode == .auto)
+        #expect(high.codec == .auto)
         #expect(high.maxBitrateMbps == 100)
         #expect(high.maxBitrateKbps == 100_000)
         #expect(high.transportPreference == .auto)
+
+        #expect(StreamResolution.recommendedAutoDimensions(displayWidth: 2622, displayHeight: 1206) == (1920, 1080))
+        #expect(StreamResolution.recommendedAutoDimensions(displayWidth: 2752, displayHeight: 2064) == (2560, 1440))
+        #expect(StreamResolution.recommendedAutoDimensions(displayWidth: 5120, displayHeight: 2880) == (3840, 2160))
+
+        let phoneAuto = StreamQualityConfig(
+            resolution: .auto,
+            colorMode: .auto,
+            displayNativeWidth: 2622,
+            displayNativeHeight: 1206,
+            displaySupportsHDR: true
+        )
+        #expect(phoneAuto.effectiveWireResolution == "1920x1080")
+        #expect(phoneAuto.effectivePrefersHDR == true)
+        #expect(phoneAuto.effectiveBitDepth == 10)
     }
 
     @Test("StreamQualityConfig decodes legacy JSON without transportPreference")

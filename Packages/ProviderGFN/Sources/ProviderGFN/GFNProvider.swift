@@ -4,6 +4,7 @@ import Observation
 import os.log
 import PrismCore
 import PrismMedia
+import Synchronization
 
 private nonisolated let gfnLog = Logger(subsystem: "org.prismplay", category: "GFNProvider")
 
@@ -40,15 +41,24 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
     private let cloudMatch = GFNCloudMatchClient()
     private let statsPoller = PrismRTCStatsPoller()
 
+    private struct InputChannelState: Sendable {
+        var protocolVersion: Int = 2
+        var handshakeCompleted: Bool = false
+        var bridgeAttached: Bool = false
+        var gamepadSeqBySlot: [Int: UInt16] = [:]
+    }
+
     private var activeAllocation: GFNSessionAllocation?
     private var activeToken: String?
     private var signaling: GFNSignalingClient?
     private var nvstClient: NVSTRtspClient?
     private var peerConnection: LKRTCPeerConnection?
     private var inputChannel: LKRTCDataChannel?
+    private var partiallyReliableInputChannel: LKRTCDataChannel?
     private var videoAdapter: PrismRTCVideoRendererAdapter?
     private var videoTrack: LKRTCVideoTrack?
     private var inputTokenIDs: (UUID?, UUID?, UUID?) = (nil, nil, nil)
+    private let inputState = Mutex(InputChannelState())
     private weak var activeInputSource: (any InputEventSource)?
     private weak var activeVideoSink: (any VideoFrameSink)?
     private var qualityConfig = StreamQualityConfig()
@@ -334,7 +344,7 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         let sig = GFNSignalingClient(
             signalingURL: allocation.signalingURL,
             sessionId: allocation.sessionId,
-            resolution: quality.resolution.wireResolutionString
+            resolution: quality.effectiveWireResolution
         )
         sig.onEvent = { [weak self] event in
             self?.handleSignalingEvent(event)
@@ -365,6 +375,10 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         peerConnection?.close()
         peerConnection = nil
         inputChannel = nil
+        partiallyReliableInputChannel = nil
+        inputState.withLock {
+            $0 = InputChannelState()
+        }
 
         if let allocation = activeAllocation, let token = activeToken {
             await cloudMatch.stopSession(allocation, token: token)
@@ -430,6 +444,14 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
             dc.delegate = self
         }
 
+        let prConfig = LKRTCDataChannelConfiguration()
+        prConfig.isOrdered = false
+        prConfig.maxRetransmits = 0
+        if let prdc = pc.dataChannel(forLabel: "input_channel_partially_reliable", configuration: prConfig) {
+            partiallyReliableInputChannel = prdc
+            prdc.delegate = self
+        }
+
         let normalizedOffer = GFNSDPMunger.rewriteH265Safety(offerSDP)
         let remoteDesc = LKRTCSessionDescription(type: .offer, sdp: normalizedOffer)
         do {
@@ -453,7 +475,7 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
             let codecFiltered = GFNSDPMunger.preferCodec(
                 answer.sdp,
                 codec: qualityConfig.codec,
-                preferTenBit: qualityConfig.colorMode.bitDepth >= 10
+                preferTenBit: qualityConfig.effectiveBitDepth >= 10
             )
             let safeSDP = GFNSDPMunger.rewriteH265Safety(
                 GFNSDPMunger.injectBandwidth(codecFiltered, videoKbps: qualityConfig.maxBitrateKbps)
@@ -490,22 +512,52 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         }
     }
 
-    private func attachInputBridge() {
-        guard let inputSource = activeInputSource else { return }
-        if let dc = inputChannel, dc.readyState == .open {
-            _ = dc.sendData(LKRTCDataBuffer(data: GFNInputCodec.encodeHapticsEnabled(qualityConfig.enableHaptics), isBinary: true))
+    private nonisolated func sendInputPayload(_ data: Data, preferUnreliable: Bool = false) {
+        if preferUnreliable, let pr = partiallyReliableInputChannel, pr.readyState == .open {
+            _ = pr.sendData(LKRTCDataBuffer(data: data, isBinary: true))
+            return
         }
+        guard let dc = inputChannel, dc.readyState == .open else { return }
+        _ = dc.sendData(LKRTCDataBuffer(data: data, isBinary: true))
+    }
+
+    private func attachInputBridge() {
+        let shouldAttach = inputState.withLock { state -> Bool in
+            if state.bridgeAttached { return false }
+            state.bridgeAttached = true
+            return true
+        }
+        guard shouldAttach, let inputSource = activeInputSource else {
+            if shouldAttach {
+                inputState.withLock { $0.bridgeAttached = false }
+            }
+            return
+        }
+        let version = inputState.withLock { $0.protocolVersion }
+        sendInputPayload(GFNInputCodec.encodeHapticsEnabled(qualityConfig.enableHaptics, protocolVersion: version))
+
         let gId = inputSource.addGamepadHandler { [weak self] state in
-            guard let dc = self?.inputChannel, dc.readyState == .open else { return }
-            _ = dc.sendData(LKRTCDataBuffer(data: GFNInputCodec.encodeGamepad(state), isBinary: true))
+            guard let self else { return }
+            let (ver, seq) = self.inputState.withLock { s -> (Int, UInt16) in
+                let cur = s.gamepadSeqBySlot[state.controllerIndex] ?? 1
+                s.gamepadSeqBySlot[state.controllerIndex] = cur &+ 1
+                return (s.protocolVersion, cur)
+            }
+            let packet = GFNInputCodec.encodeGamepad(state, sequence: seq, protocolVersion: ver)
+            self.sendInputPayload(packet, preferUnreliable: ver >= 3)
         }
         let mId = inputSource.addMouseHandler { [weak self] ev in
-            guard let dc = self?.inputChannel, dc.readyState == .open else { return }
-            _ = dc.sendData(LKRTCDataBuffer(data: GFNInputCodec.encodeMouseEvent(ev), isBinary: true))
+            guard let self else { return }
+            let ver = self.inputState.withLock { $0.protocolVersion }
+            let packet = GFNInputCodec.encodeMouseEvent(ev, protocolVersion: ver)
+            let isRelativeMove: Bool = if case .relativeMove = ev { true } else { false }
+            self.sendInputPayload(packet, preferUnreliable: ver >= 3 && isRelativeMove)
         }
         let kId = inputSource.addKeyboardHandler { [weak self] ev in
-            guard let dc = self?.inputChannel, dc.readyState == .open else { return }
-            _ = dc.sendData(LKRTCDataBuffer(data: GFNInputCodec.encodeKeyboardEvent(ev), isBinary: true))
+            guard let self else { return }
+            let ver = self.inputState.withLock { $0.protocolVersion }
+            let packet = GFNInputCodec.encodeKeyboardEvent(ev, protocolVersion: ver)
+            self.sendInputPayload(packet)
         }
         inputTokenIDs = (gId, mId, kId)
 
@@ -513,8 +565,7 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         heartbeatTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard let dc = self?.inputChannel, dc.readyState == .open else { continue }
-                _ = dc.sendData(LKRTCDataBuffer(data: GFNInputCodec.encodeHeartbeat(), isBinary: true))
+                self?.sendInputPayload(GFNInputCodec.encodeHeartbeat())
             }
         }
     }
@@ -588,16 +639,35 @@ extension GFNProvider: LKRTCPeerConnectionDelegate, LKRTCDataChannelDelegate {
 
     public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didRemove candidates: [LKRTCIceCandidate]) {}
     public nonisolated func peerConnection(_ peerConnection: LKRTCPeerConnection, didOpen dataChannel: LKRTCDataChannel) {
+        if dataChannel.label == "input_channel_v1" && inputChannel == nil {
+            inputChannel = dataChannel
+        } else if dataChannel.label == "input_channel_partially_reliable" && partiallyReliableInputChannel == nil {
+            partiallyReliableInputChannel = dataChannel
+        }
         dataChannel.delegate = self
     }
 
     public nonisolated func dataChannelDidChangeState(_ dataChannel: LKRTCDataChannel) {
         if dataChannel.label == "input_channel_v1", dataChannel.readyState == .open {
+            // Attach bridge immediately with v2; if server sends v3 handshake, inputState updates dynamically.
             attachInputBridge()
         }
     }
 
     public nonisolated func dataChannel(_ dataChannel: LKRTCDataChannel, didReceiveMessageWith buffer: LKRTCDataBuffer) {
+        if let negotiatedVersion = GFNInputCodec.parseHandshakeProtocolVersion(buffer.data) {
+            let alreadyAttached = inputState.withLock { state -> Bool in
+                state.protocolVersion = negotiatedVersion
+                state.handshakeCompleted = true
+                return state.bridgeAttached
+            }
+            gfnLog.info("GFN input channel handshake negotiated protocol v\(negotiatedVersion)")
+            sendInputPayload(GFNInputCodec.encodeHapticsEnabled(qualityConfig.enableHaptics, protocolVersion: negotiatedVersion))
+            if !alreadyAttached {
+                attachInputBridge()
+            }
+            return
+        }
         if let rumble = GFNInputCodec.decodeRumble(buffer.data) {
             activeInputSource?.triggerHaptics(rumble)
         }

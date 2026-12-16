@@ -13,6 +13,7 @@ import CoreGraphics
 @Observable
 public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
     public private(set) var connectedControllers: [GCController] = []
+    public private(set) var connectedControllerNames: [String] = []
     public private(set) var latestState = GamepadInputState()
     public private(set) var isPointerLocked = false
     public private(set) var hapticsEnabled = true
@@ -36,6 +37,8 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
     private nonisolated let observerLock = Mutex<[ObserverBox]>([])
     private let hapticsEngine = ControllerHapticsEngine()
     private var pollTimer: Timer?
+    private var lastEmittedStates: [Int: GamepadInputState] = [:]
+    private var lastEmitTimes: [Int: TimeInterval] = [:]
 
     public init() {
         startObservingDevices()
@@ -75,6 +78,14 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
     public func injectVirtualGamepadState(_ state: GamepadInputState) {
         latestState = state
         emitGamepadState(state)
+    }
+
+    public func injectMouseEvent(_ event: MouseInputEvent) {
+        emitMouseEvent(event)
+    }
+
+    public func injectKeyboardEvent(_ event: KeyboardInputEvent) {
+        emitKeyboardEvent(event)
     }
 
     public nonisolated func addGamepadHandler(_ handler: @escaping @Sendable (GamepadInputState) -> Void) -> UUID {
@@ -120,7 +131,9 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
             .GCControllerDidConnect,
             .GCControllerDidDisconnect,
             .GCMouseDidConnect,
+            .GCMouseDidDisconnect,
             .GCKeyboardDidConnect,
+            .GCKeyboardDidDisconnect,
         ]
         var added: [ObserverBox] = []
         for name in names {
@@ -139,7 +152,15 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
 
     private func refreshDevices() {
         connectedControllers = GCController.controllers()
+        connectedControllerNames = connectedControllers.map { controller in
+            controller.vendorName ?? controller.productCategory
+        }
         stateLock.withLock { $0.controllerCount = connectedControllers.count }
+        if connectedControllers.isEmpty {
+            lastEmittedStates.removeAll()
+            lastEmitTimes.removeAll()
+            latestState = GamepadInputState()
+        }
 
         if let mouse = GCMouse.current?.mouseInput {
             mouse.mouseMovedHandler = { [weak self] _, dx, dy in
@@ -201,12 +222,19 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
 
     private func pollControllers() {
         guard !connectedControllers.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
         for (idx, controller) in connectedControllers.prefix(4).enumerated() {
             let state = snapshot(controller: controller, index: idx)
             if idx == 0 {
                 latestState = state
             }
-            emitGamepadState(state)
+            let changed = lastEmittedStates[idx] != state
+            let dueKeepalive = (now - (lastEmitTimes[idx] ?? 0)) >= 0.10
+            if changed || dueKeepalive {
+                lastEmittedStates[idx] = state
+                lastEmitTimes[idx] = now
+                emitGamepadState(state)
+            }
         }
     }
 
@@ -231,22 +259,29 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
         if pad.buttonX.isPressed { buttons.insert(.west) }
         if pad.buttonY.isPressed { buttons.insert(.north) }
 
+        let (lx, ly) = Self.applyRadialDeadzone(x: pad.leftThumbstick.xAxis.value, y: pad.leftThumbstick.yAxis.value)
+        let (rx, ry) = Self.applyRadialDeadzone(x: pad.rightThumbstick.xAxis.value, y: pad.rightThumbstick.yAxis.value)
         let isSony = pad is GCDualSenseGamepad || pad is GCDualShockGamepad
         return GamepadInputState(
             controllerIndex: index,
             buttons: buttons,
             leftTrigger: pad.leftTrigger.value,
             rightTrigger: pad.rightTrigger.value,
-            leftStickX: applyDeadzone(pad.leftThumbstick.xAxis.value),
-            leftStickY: applyDeadzone(pad.leftThumbstick.yAxis.value),
-            rightStickX: applyDeadzone(pad.rightThumbstick.xAxis.value),
-            rightStickY: applyDeadzone(pad.rightThumbstick.yAxis.value),
+            leftStickX: lx,
+            leftStickY: ly,
+            rightStickX: rx,
+            rightStickY: ry,
             isSonyController: isSony
         )
     }
 
-    private func applyDeadzone(_ value: Float, threshold: Float = 0.08) -> Float {
-        abs(value) < threshold ? 0 : max(-1, min(1, value))
+    public static func applyRadialDeadzone(x: Float, y: Float, deadzone: Float = 0.12) -> (Float, Float) {
+        let magnitude = hypot(x, y)
+        guard magnitude > deadzone else { return (0, 0) }
+        let clampedMag = min(1.0, magnitude)
+        let rescaled = (clampedMag - deadzone) / max(1.0 - deadzone, 0.001)
+        let scale = rescaled / magnitude
+        return (max(-1, min(1, x * scale)), max(-1, min(1, y * scale)))
     }
 
     private nonisolated func emitGamepadState(_ state: GamepadInputState) {

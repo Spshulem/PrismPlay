@@ -71,8 +71,8 @@ public actor PSPlusCloudClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: [
             "titleId": titleId,
-            "resolution": quality.resolution.wireResolutionString,
-            "hdr": quality.colorMode.prefersHDR,
+            "resolution": quality.effectiveWireResolution,
+            "hdr": quality.effectivePrefersHDR,
         ])
         let (data, response) = try await urlSession.data(for: req)
         guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode),

@@ -3,87 +3,102 @@ import SwiftUI
 
 public struct VirtualGamepadOverlay: View {
     public let inputHub: UnifiedInputHub
+    public var topClearance: CGFloat?
     @State private var state = GamepadInputState()
 
-    public init(inputHub: UnifiedInputHub) {
+    public init(inputHub: UnifiedInputHub, topClearance: CGFloat? = nil) {
         self.inputHub = inputHub
+        self.topClearance = topClearance
     }
 
     public var body: some View {
-        VStack {
-            HStack {
-                shoulderButton("LB", flag: .leftShoulder)
-                triggerButton("LT", isLeft: true)
-                Spacer()
-                buttonPill("View", flag: .back)
-                buttonPill("Guide", flag: .guide)
-                buttonPill("Menu", flag: .start)
-                Spacer()
-                triggerButton("RT", isLeft: false)
-                shoulderButton("RB", flag: .rightShoulder)
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 14)
+        GeometryReader { geo in
+            let isNarrow = geo.size.width < 520
+            let stickRadius: CGFloat = isNarrow ? 36 : 46
+            let padButtonSize: CGFloat = isNarrow ? 28 : 34
+            let faceButtonSize: CGFloat = isNarrow ? 32 : 38
+            let spacing: CGFloat = isNarrow ? 16 : 24
+            let topPadding = max(topClearance ?? (isNarrow ? 132 : 76), 16)
 
-            Spacer()
-
-            HStack(alignment: .bottom) {
-                VStack(spacing: 16) {
-                    VirtualThumbstick(label: "L") { x, y in
-                        state.leftStickX = x
-                        state.leftStickY = y
-                        inputHub.injectVirtualGamepadState(state)
-                    }
-                    dpadCluster
+            VStack(spacing: 0) {
+                HStack(spacing: isNarrow ? 4 : 10) {
+                    shoulderButton("LB", flag: .leftShoulder, isNarrow: isNarrow)
+                    triggerButton("LT", isLeft: true, isNarrow: isNarrow)
+                    Spacer(minLength: 2)
+                    buttonPill("View", flag: .back, isNarrow: isNarrow)
+                    buttonPill("Guide", flag: .guide, isNarrow: isNarrow)
+                    buttonPill("Menu", flag: .start, isNarrow: isNarrow)
+                    Spacer(minLength: 2)
+                    triggerButton("RT", isLeft: false, isNarrow: isNarrow)
+                    shoulderButton("RB", flag: .rightShoulder, isNarrow: isNarrow)
                 }
+                .padding(.horizontal, isNarrow ? 10 : 20)
+                .padding(.top, topPadding)
 
-                Spacer()
+                Spacer(minLength: 8)
 
-                VStack(spacing: 16) {
-                    abxyCluster
-                    VirtualThumbstick(label: "R") { x, y in
-                        state.rightStickX = x
-                        state.rightStickY = y
-                        inputHub.injectVirtualGamepadState(state)
+                HStack(alignment: .bottom, spacing: 12) {
+                    VStack(spacing: isNarrow ? 10 : 16) {
+                        VirtualThumbstick(label: "L", radius: stickRadius) { x, y in
+                            state.leftStickX = x
+                            state.leftStickY = y
+                            inputHub.injectVirtualGamepadState(state)
+                        }
+                        dpadCluster(size: padButtonSize, spacing: spacing)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    VStack(spacing: isNarrow ? 10 : 16) {
+                        abxyCluster(size: faceButtonSize, spacing: spacing)
+                        VirtualThumbstick(label: "R", radius: stickRadius) { x, y in
+                            state.rightStickX = x
+                            state.rightStickY = y
+                            inputHub.injectVirtualGamepadState(state)
+                        }
                     }
                 }
+                .padding(.horizontal, isNarrow ? 14 : 24)
+                .padding(.bottom, max(16, geo.safeAreaInsets.bottom + 8))
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 22)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .foregroundStyle(.white)
         }
         .allowsHitTesting(true)
     }
 
-    private var dpadCluster: some View {
+    private func dpadCluster(size: CGFloat, spacing: CGFloat) -> some View {
         VStack(spacing: 4) {
-            padButton("arrow.up", flag: .dpadUp)
-            HStack(spacing: 24) {
-                padButton("arrow.left", flag: .dpadLeft)
-                padButton("arrow.right", flag: .dpadRight)
+            padButton("arrow.up", flag: .dpadUp, size: size)
+            HStack(spacing: spacing) {
+                padButton("arrow.left", flag: .dpadLeft, size: size)
+                padButton("arrow.right", flag: .dpadRight, size: size)
             }
-            padButton("arrow.down", flag: .dpadDown)
+            padButton("arrow.down", flag: .dpadDown, size: size)
         }
     }
 
-    private var abxyCluster: some View {
+    private func abxyCluster(size: CGFloat, spacing: CGFloat) -> some View {
         VStack(spacing: 4) {
-            faceButton("Y", flag: .north, tint: .yellow)
-            HStack(spacing: 24) {
-                faceButton("X", flag: .west, tint: .blue)
-                faceButton("B", flag: .east, tint: .red)
+            faceButton("Y", flag: .north, tint: .yellow, size: size)
+            HStack(spacing: spacing) {
+                faceButton("X", flag: .west, tint: .blue, size: size)
+                faceButton("B", flag: .east, tint: .red, size: size)
             }
-            faceButton("A", flag: .south, tint: .green)
+            faceButton("A", flag: .south, tint: .green, size: size)
         }
     }
 
-    private func shoulderButton(_ title: String, flag: GamepadButtonMask) -> some View {
-        buttonPill(title, flag: flag)
+    private func shoulderButton(_ title: String, flag: GamepadButtonMask, isNarrow: Bool) -> some View {
+        buttonPill(title, flag: flag, isNarrow: isNarrow)
     }
 
-    private func triggerButton(_ title: String, isLeft: Bool) -> some View {
+    private func triggerButton(_ title: String, isLeft: Bool, isNarrow: Bool) -> some View {
         Text(title)
             .font(.caption.bold())
-            .frame(width: 50, height: 30)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(width: isNarrow ? 38 : 50, height: isNarrow ? 28 : 30)
             .background(.ultraThinMaterial, in: Capsule())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -98,31 +113,37 @@ public struct VirtualGamepadOverlay: View {
             )
     }
 
-    private func buttonPill(_ title: String, flag: GamepadButtonMask) -> some View {
+    private func buttonPill(_ title: String, flag: GamepadButtonMask, isNarrow: Bool) -> some View {
         Text(title)
             .font(.caption.bold())
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(state.buttons.contains(flag) ? Color.accentColor.opacity(0.6) : Color.black.opacity(0.35), in: Capsule())
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, isNarrow ? 7 : 10)
+            .padding(.vertical, 6)
+            .background(state.buttons.contains(flag) ? Color.accentColor.opacity(0.6) : Color.black.opacity(0.42), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 1))
+            .contentShape(Capsule())
             .gesture(pressGesture(for: flag))
     }
 
-    private func padButton(_ symbol: String, flag: GamepadButtonMask) -> some View {
+    private func padButton(_ symbol: String, flag: GamepadButtonMask, size: CGFloat) -> some View {
         Image(systemName: symbol)
             .font(.caption.bold())
-            .frame(width: 34, height: 34)
-            .background(state.buttons.contains(flag) ? Color.accentColor.opacity(0.6) : Color.black.opacity(0.35), in: Circle())
+            .frame(width: size, height: size)
+            .background(state.buttons.contains(flag) ? Color.accentColor.opacity(0.6) : Color.black.opacity(0.42), in: Circle())
             .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
+            .contentShape(Circle())
             .gesture(pressGesture(for: flag))
     }
 
-    private func faceButton(_ title: String, flag: GamepadButtonMask, tint: Color) -> some View {
+    private func faceButton(_ title: String, flag: GamepadButtonMask, tint: Color, size: CGFloat) -> some View {
         Text(title)
             .font(.subheadline.bold())
-            .frame(width: 38, height: 38)
-            .background(state.buttons.contains(flag) ? tint.opacity(0.75) : Color.black.opacity(0.4), in: Circle())
+            .frame(width: size, height: size)
+            .background(state.buttons.contains(flag) ? tint.opacity(0.75) : Color.black.opacity(0.45), in: Circle())
             .overlay(Circle().stroke(tint.opacity(0.65), lineWidth: 1.5))
+            .contentShape(Circle())
             .gesture(pressGesture(for: flag))
     }
 
@@ -143,9 +164,9 @@ public struct VirtualGamepadOverlay: View {
 
 private struct VirtualThumbstick: View {
     let label: String
+    let radius: CGFloat
     let onChange: (Float, Float) -> Void
     @State private var offset: CGSize = .zero
-    private let radius: CGFloat = 46
 
     var body: some View {
         ZStack {

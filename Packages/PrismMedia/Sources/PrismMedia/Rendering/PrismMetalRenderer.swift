@@ -289,14 +289,14 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             resetVideoSurface()
         } else {
             let quality = configLock.withLock { $0 }
-            let dims = quality.resolution.dimensions
+            let dims = quality.effectiveDimensions
             metricsLock.withLock {
                 $0.width = dims.width
                 $0.height = dims.height
                 $0.targetFPS = quality.frameRate.rawValue
                 $0.codecName = "Metal EDR Self-Test"
-                $0.is10Bit = quality.colorMode.bitDepth == 10
-                $0.isHDR = quality.colorMode.prefersHDR
+                $0.is10Bit = quality.effectiveBitDepth == 10
+                $0.isHDR = quality.effectivePrefersHDR
                 $0.bitrateMbps = Double(quality.maxBitrateMbps)
                 $0.rttMs = 0.1
                 $0.decodeTimeMs = 0.2

@@ -14,6 +14,9 @@ struct PrismPlayApp: App {
             MainShellView(model: model)
                 .task {
                     await model.bootstrap()
+                    #if DEBUG
+                    applyQALaunchArgumentsIfPresent()
+                    #endif
                 }
                 #if os(macOS)
                 .onChange(of: model.isPresentingStream) { _, presenting in
@@ -80,4 +83,29 @@ struct PrismPlayApp: App {
         .defaultSize(width: 1440, height: 810)
         #endif
     }
+
+    #if DEBUG
+    @MainActor
+    private func applyQALaunchArgumentsIfPresent() {
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: "-qa-screen"), idx + 1 < args.count else { return }
+        switch args[idx + 1].lowercased() {
+        case "home":
+            model.selectedTab = .home
+        case "provider":
+            model.selectedTab = .provider(.geforceNow)
+        case "videolab":
+            model.selectedTab = .videoLab
+        case "settings":
+            model.selectedTab = .settings
+        case "selftest":
+            model.startSelfTest()
+        case "gamepad":
+            model.startSelfTest()
+            model.showVirtualGamepad = true
+        default:
+            break
+        }
+    }
+    #endif
 }

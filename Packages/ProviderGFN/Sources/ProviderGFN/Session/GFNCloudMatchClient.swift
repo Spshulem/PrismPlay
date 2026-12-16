@@ -467,9 +467,9 @@ public actor GFNCloudMatchClient {
 
         let clientID = UUID().uuidString
         let deviceID = GFNAuthClient.stableDeviceId()
-        let dims = quality.resolution.dimensions
-        let hdrEnabled = quality.colorMode.prefersHDR ? 1 : 0
-        let bitDepth = quality.colorMode.bitDepth >= 10 ? 1 : 0
+        let dims = quality.effectiveDimensions
+        let hdrEnabled = quality.effectivePrefersHDR ? 1 : 0
+        let bitDepth = quality.effectiveBitDepth >= 10 ? 1 : 0
         let chroma = quality.chromaSubsampling == .yuv444 ? 1 : 0
         let channels = quality.audioChannels.rawValue
         let surroundInfo: Int = switch channels {
