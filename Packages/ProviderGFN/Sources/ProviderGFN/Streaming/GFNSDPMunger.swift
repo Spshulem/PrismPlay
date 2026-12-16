@@ -2,6 +2,68 @@ import Foundation
 import PrismCore
 
 public nonisolated enum GFNSDPMunger {
+    public static func videoCodecSummary(from sdp: String) -> String {
+        let sep = sdp.contains("\r\n") ? "\r\n" : "\n"
+        let lines = sdp.components(separatedBy: sep)
+        var inVideo = false
+        var entries: [String] = []
+        for line in lines {
+            if line.hasPrefix("m=video") {
+                inVideo = true
+                continue
+            }
+            if line.hasPrefix("m=") {
+                inVideo = false
+                continue
+            }
+            if inVideo && (line.hasPrefix("a=rtpmap:") || line.hasPrefix("a=fmtp:")) {
+                entries.append(line)
+            }
+        }
+        return entries.isEmpty ? "none" : entries.joined(separator: "; ")
+    }
+
+    public static func normalizeRemoteOffer(_ sdp: String) -> String {
+        let sep = sdp.contains("\r\n") ? "\r\n" : "\n"
+        let h265Normalized = rewriteH265Safety(sdp)
+        let h264Regex = try? NSRegularExpression(pattern: #"profile-level-id=([0-9a-fA-F]{4})([0-9a-fA-F]{2})"#)
+        let av1Regex = try? NSRegularExpression(pattern: #"level-idx=(\d+)"#)
+
+        return h265Normalized.components(separatedBy: sep).map { line in
+            guard line.hasPrefix("a=fmtp:") else { return line }
+            var out = line
+
+            if let h264Regex {
+                let ns = out as NSString
+                let matches = h264Regex.matches(in: out, range: NSRange(location: 0, length: ns.length))
+                for match in matches.reversed() {
+                    let prefix = ns.substring(with: match.range(at: 1))
+                    let levelHex = ns.substring(with: match.range(at: 2))
+                    if let levelVal = UInt8(levelHex, radix: 16), levelVal > 0x34,
+                       let swiftRange = Range(match.range, in: out)
+                    {
+                        out.replaceSubrange(swiftRange, with: "profile-level-id=\(prefix)34")
+                    }
+                }
+            }
+
+            if let av1Regex {
+                let ns = out as NSString
+                let matches = av1Regex.matches(in: out, range: NSRange(location: 0, length: ns.length))
+                for match in matches.reversed() {
+                    let levelStr = ns.substring(with: match.range(at: 1))
+                    if let levelVal = Int(levelStr), levelVal > 16,
+                       let swiftRange = Range(match.range, in: out)
+                    {
+                        out.replaceSubrange(swiftRange, with: "level-idx=16")
+                    }
+                }
+            }
+
+            return out
+        }.joined(separator: sep)
+    }
+
     public static func preferCodec(
         _ sdp: String,
         codec: StreamVideoCodec,
@@ -16,7 +78,17 @@ public nonisolated enum GFNSDPMunger {
         let lines = sdp.components(separatedBy: sep)
 
         var allowedPTs = Set<String>()
-        for line in lines where line.hasPrefix("a=rtpmap:") {
+        var inVideoScan = false
+        for line in lines {
+            if line.hasPrefix("m=video") {
+                inVideoScan = true
+                continue
+            }
+            if line.hasPrefix("m=") {
+                inVideoScan = false
+                continue
+            }
+            guard inVideoScan, line.hasPrefix("a=rtpmap:") else { continue }
             let parts = line.dropFirst("a=rtpmap:".count).components(separatedBy: " ")
             guard parts.count >= 2 else { continue }
             let pt = String(parts[0])
@@ -27,10 +99,23 @@ public nonisolated enum GFNSDPMunger {
         }
 
         guard !allowedPTs.isEmpty else {
+            if codec == .auto {
+                return preferCodec(sdp, codec: .av1, preferTenBit: false)
+            }
             return codec == .h264 ? sdp : preferCodec(sdp, codec: .h264, preferTenBit: false)
         }
 
-        for line in lines where line.hasPrefix("a=fmtp:") {
+        inVideoScan = false
+        for line in lines {
+            if line.hasPrefix("m=video") {
+                inVideoScan = true
+                continue
+            }
+            if line.hasPrefix("m=") {
+                inVideoScan = false
+                continue
+            }
+            guard inVideoScan, line.hasPrefix("a=fmtp:") else { continue }
             let parts = line.dropFirst("a=fmtp:".count).components(separatedBy: " ")
             guard parts.count >= 2 else { continue }
             let rtxPT = String(parts[0])
@@ -45,14 +130,11 @@ public nonisolated enum GFNSDPMunger {
         }
 
         let preferredProfile = preferTenBit ? "profile-id=2" : "profile-id=1"
-        var h265Preferred: [String] = []
-        var h265Other: [String] = []
+        var h265PreferredSet = Set<String>()
         if targetName == "h265" {
             for pt in allowedPTs {
                 if lines.contains(where: { $0.hasPrefix("a=fmtp:\(pt) ") && $0.contains(preferredProfile) }) {
-                    h265Preferred.append(pt)
-                } else {
-                    h265Other.append(pt)
+                    h265PreferredSet.insert(pt)
                 }
             }
         }
@@ -63,14 +145,20 @@ public nonisolated enum GFNSDPMunger {
             if line.hasPrefix("m=video") {
                 inVideo = true
                 let parts = line.components(separatedBy: " ")
-                if parts.count > 3 {
+                if parts.count > 3, parts[1] != "0" {
                     let header = Array(parts.prefix(3))
+                    let offeredPTs = Array(parts.dropFirst(3))
                     let ordered: [String] = if targetName == "h265" {
-                        h265Preferred.sorted() + h265Other.sorted()
+                        offeredPTs.filter { h265PreferredSet.contains($0) }
+                            + offeredPTs.filter { allowedPTs.contains($0) && !h265PreferredSet.contains($0) }
                     } else {
-                        parts.dropFirst(3).filter { allowedPTs.contains($0) }
+                        offeredPTs.filter { allowedPTs.contains($0) }
                     }
-                    result.append((header + ordered).joined(separator: " "))
+                    if !ordered.isEmpty {
+                        result.append((header + ordered).joined(separator: " "))
+                    } else {
+                        result.append(line)
+                    }
                 } else {
                     result.append(line)
                 }
@@ -91,19 +179,60 @@ public nonisolated enum GFNSDPMunger {
         let sep = sdp.contains("\r\n") ? "\r\n" : "\n"
         let lines = sdp.components(separatedBy: sep)
         var result: [String] = []
-        for (i, line) in lines.enumerated() {
+
+        var pendingBandwidth: String?
+        var hasBandwidth = false
+        var injected = false
+
+        func flushPendingIfNeeded() {
+            if let bw = pendingBandwidth, !hasBandwidth, !injected {
+                result.append(bw)
+                injected = true
+            }
+        }
+
+        for line in lines {
+            if line.hasPrefix("m=") {
+                flushPendingIfNeeded()
+                let parts = line.components(separatedBy: " ")
+                let isRejected = parts.count > 1 && parts[1] == "0"
+                if !isRejected && line.hasPrefix("m=video") {
+                    pendingBandwidth = "b=AS:\(videoKbps)"
+                } else if !isRejected && line.hasPrefix("m=audio") {
+                    pendingBandwidth = "b=AS:\(audioKbps)"
+                } else {
+                    pendingBandwidth = nil
+                }
+                hasBandwidth = false
+                injected = false
+                result.append(line)
+                continue
+            }
+
+            if pendingBandwidth != nil {
+                if line.hasPrefix("b=") {
+                    hasBandwidth = true
+                    injected = true
+                    result.append(line)
+                    continue
+                }
+                if line.hasPrefix("c=") {
+                    result.append(line)
+                    flushPendingIfNeeded()
+                    continue
+                }
+                if line.hasPrefix("a=") || line.hasPrefix("k=") {
+                    flushPendingIfNeeded()
+                }
+            }
+
             if line.hasPrefix("a=fmtp:") && line.contains("minptime=") && !line.contains("stereo=1") {
                 result.append(line + ";stereo=1")
                 continue
             }
             result.append(line)
-            let next = i + 1 < lines.count ? lines[i + 1] : ""
-            if line.hasPrefix("m=video"), !next.hasPrefix("b=") {
-                result.append("b=AS:\(videoKbps)")
-            } else if line.hasPrefix("m=audio"), !next.hasPrefix("b=") {
-                result.append("b=AS:\(audioKbps)")
-            }
         }
+        flushPendingIfNeeded()
         return result.joined(separator: sep)
     }
 

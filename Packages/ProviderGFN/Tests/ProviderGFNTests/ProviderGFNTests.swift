@@ -359,4 +359,44 @@ struct ProviderGFNTests {
         #expect(v3KeyA[18] == 0x00)
         #expect(v3KeyA[19] == 0x1E)
     }
+
+    @Test("GFNSDPMunger normalizes remote H264/AV1 levels, ignores rejected m=video 0, and places b=AS after c=")
+    func sdpOfferNormalizationAndBandwidthOrder() {
+        let offer = [
+            "v=0",
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 97",
+            "c=IN IP4 0.0.0.0",
+            "a=rtpmap:96 H264/90000",
+            "a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64003c",
+            "a=rtpmap:97 AV1/90000",
+            "a=fmtp:97 level-idx=19;profile=0;tier=0",
+            "a=rtpmap:98 H265/90000",
+            "a=fmtp:98 profile-id=2;tier-flag=1;level-id=186",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+            "c=IN IP4 0.0.0.0",
+            "a=rtpmap:111 opus/48000/2",
+        ].joined(separator: "\r\n")
+
+        let normalized = GFNSDPMunger.normalizeRemoteOffer(offer)
+        #expect(normalized.contains("profile-level-id=640034"))
+        #expect(!normalized.contains("64003c"))
+        #expect(normalized.contains("level-idx=16;profile=0;tier=0"))
+        #expect(normalized.contains("profile-id=2;tier-flag=0;level-id=153"))
+
+        let withBw = GFNSDPMunger.injectBandwidth(normalized, videoKbps: 50_000)
+        let lines = withBw.components(separatedBy: "\r\n")
+        let videoCIdx = lines.firstIndex(of: "c=IN IP4 0.0.0.0")!
+        #expect(lines[videoCIdx + 1] == "b=AS:50000")
+
+        let rejected = [
+            "v=0",
+            "m=video 0 UDP/TLS/RTP/SAVPF 0",
+            "c=IN IP4 0.0.0.0",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+            "c=IN IP4 0.0.0.0",
+        ].joined(separator: "\r\n")
+        let rejectedWithBw = GFNSDPMunger.injectBandwidth(rejected, videoKbps: 50_000)
+        #expect(!rejectedWithBw.contains("b=AS:50000"))
+        #expect(rejectedWithBw.contains("b=AS:256"))
+    }
 }

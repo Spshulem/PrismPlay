@@ -452,7 +452,9 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
             prdc.delegate = self
         }
 
-        let normalizedOffer = GFNSDPMunger.rewriteH265Safety(offerSDP)
+        let normalizedOffer = GFNSDPMunger.normalizeRemoteOffer(offerSDP)
+        let offerCodecSummary = GFNSDPMunger.videoCodecSummary(from: offerSDP)
+        gfnLog.info("GFN offer video codecs: \(offerCodecSummary)")
         let remoteDesc = LKRTCSessionDescription(type: .offer, sdp: normalizedOffer)
         do {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -470,6 +472,11 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
                     else if let sdp { cont.resume(returning: sdp) }
                     else { cont.resume(throwing: ProviderError.sessionFailed("No SDP answer generated.")) }
                 }
+            }
+
+            if answer.sdp.components(separatedBy: CharacterSet.newlines).contains(where: { $0.hasPrefix("m=video 0 ") }) {
+                gfnLog.error("GFN WebRTC answer rejected video stream (m=video 0). Offer codecs: \(offerCodecSummary)")
+                throw ProviderError.sessionFailed("WebRTC could not match server video codecs (\(offerCodecSummary)).")
             }
 
             let codecFiltered = GFNSDPMunger.preferCodec(

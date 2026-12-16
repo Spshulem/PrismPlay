@@ -1,5 +1,7 @@
 import CoreVideo
 import Foundation
+@preconcurrency import LiveKitWebRTC
+import Synchronization
 import Testing
 @testable import PrismMedia
 @testable import PrismCore
@@ -104,5 +106,130 @@ struct PrismMediaTests {
         let outFmt = CVPixelBufferGetPixelFormatType(out)
         #expect(PrismVideoPixelFormat.isDirectMetalSupported(outFmt))
         #expect(CVPixelBufferGetPlaneCount(out) == 2)
+    }
+
+    @Test("PrismVideoDecoderFactory negotiates GFN H264 High/Main/Baseline, H265 Tier-1/4:4:4, and AV1 4:4:4 without rejecting m=video or RTCP mux")
+    func webrtcDecoderFactoryNegotiatesGFNProfiles() throws {
+        LKRTCInitializeSSL()
+        let factory = LKRTCPeerConnectionFactory(
+            encoderFactory: LKRTCDefaultVideoEncoderFactory(),
+            decoderFactory: PrismVideoDecoderFactory(supportsAV1HardwareDecode: true)
+        )
+
+        let fp = "a=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
+        let header = [
+            "v=0",
+            "o=- 123456 2 IN IP4 127.0.0.1",
+            "s=-",
+            "t=0 0",
+            "a=ice-lite",
+            "a=group:BUNDLE 0 1 2",
+        ]
+        let audioSection = [
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+            "c=IN IP4 127.0.0.1",
+            "a=ice-ufrag:ufrag1",
+            "a=ice-pwd:passwordpasswordpassword1",
+            fp,
+            "a=setup:actpass",
+            "a=mid:1",
+            "a=sendonly",
+            "a=rtcp-mux",
+            "a=rtpmap:111 opus/48000/2",
+        ]
+        let appSection = [
+            "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+            "c=IN IP4 127.0.0.1",
+            "a=ice-ufrag:ufrag2",
+            "a=ice-pwd:passwordpasswordpassword2",
+            fp,
+            "a=setup:actpass",
+            "a=mid:2",
+            "a=sctp-port:5000",
+        ]
+
+        let cases: [(String, [String])] = [
+            ("H264 High 640032", ["a=rtpmap:96 H264/90000", "a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640032"]),
+            ("H264 Main/Baseline", ["a=rtpmap:96 H264/90000", "a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d0032", "a=rtpmap:97 H264/90000", "a=fmtp:97 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"]),
+            ("H265 Main10 Tier-1", ["a=rtpmap:96 H265/90000", "a=fmtp:96 level-id=180;profile-id=2;tier-flag=1;tx-mode=SRST"]),
+            ("H265 YUV444 Profile-4", ["a=rtpmap:96 H265/90000", "a=fmtp:96 level-id=153;profile-id=4;tier-flag=0;tx-mode=SRST"]),
+            ("AV1 Profile-1 4:4:4", ["a=rtpmap:96 AV1/90000", "a=fmtp:96 level-idx=12;profile=1;tier=0"]),
+        ]
+
+        for (label, videoFormatLines) in cases {
+            let pts = videoFormatLines.compactMap { line -> String? in
+                guard line.hasPrefix("a=rtpmap:") else { return nil }
+                return line.dropFirst("a=rtpmap:".count).components(separatedBy: " ").first.map { String($0) }
+            }.joined(separator: " ")
+
+            let offer = (header + [
+                "m=video 9 UDP/TLS/RTP/SAVPF \(pts)",
+                "c=IN IP4 127.0.0.1",
+                "a=ice-ufrag:ufrag0",
+                "a=ice-pwd:passwordpasswordpassword0",
+                fp,
+                "a=setup:actpass",
+                "a=mid:0",
+                "a=sendonly",
+                "a=rtcp-mux",
+            ] + videoFormatLines + audioSection + appSection).joined(separator: "\r\n") + "\r\n"
+
+            let cfg = LKRTCConfiguration()
+            cfg.sdpSemantics = .unifiedPlan
+            cfg.bundlePolicy = .maxBundle
+            cfg.rtcpMuxPolicy = .require
+            let pc = try #require(
+                factory.peerConnection(
+                    with: cfg,
+                    constraints: LKRTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil),
+                    delegate: nil
+                )
+            )
+            defer { pc.close() }
+
+            let dcCfg = LKRTCDataChannelConfiguration()
+            dcCfg.isOrdered = true
+            _ = pc.dataChannel(forLabel: "input_channel_v1", configuration: dcCfg)
+
+            let sem = DispatchSemaphore(value: 0)
+            let state = Mutex<(failure: String?, videoLine: String)>((nil, ""))
+
+            pc.setRemoteDescription(LKRTCSessionDescription(type: .offer, sdp: offer)) { err in
+                if let err {
+                    state.withLock { $0.failure = "\(label) setRemoteDescription: \(err.localizedDescription)" }
+                    sem.signal()
+                    return
+                }
+                let answerConstraints = LKRTCMediaConstraints(
+                    mandatoryConstraints: ["OfferToReceiveVideo": "true", "OfferToReceiveAudio": "true"],
+                    optionalConstraints: nil
+                )
+                pc.answer(for: answerConstraints) { answer, err in
+                    if let err {
+                        state.withLock { $0.failure = "\(label) answer: \(err.localizedDescription)" }
+                        sem.signal()
+                        return
+                    }
+                    guard let answer else {
+                        state.withLock { $0.failure = "\(label) nil answer" }
+                        sem.signal()
+                        return
+                    }
+                    let line = answer.sdp.components(separatedBy: "\r\n").first { $0.hasPrefix("m=video") } ?? ""
+                    state.withLock { $0.videoLine = line }
+                    pc.setLocalDescription(answer) { err in
+                        if let err {
+                            state.withLock { $0.failure = "\(label) setLocalDescription: \(err.localizedDescription)" }
+                        }
+                        sem.signal()
+                    }
+                }
+            }
+            sem.wait()
+
+            let finalState = state.withLock { $0 }
+            #expect(finalState.failure == nil, Comment(rawValue: finalState.failure ?? ""))
+            #expect(finalState.videoLine.hasPrefix("m=video 9 "), Comment(rawValue: "\(label) answer line: \(finalState.videoLine)"))
+        }
     }
 }
