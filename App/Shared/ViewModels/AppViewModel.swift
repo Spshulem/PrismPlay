@@ -23,6 +23,7 @@ public final class AppViewModel {
     public let registry: ProviderRegistry
     public let inputHub: UnifiedInputHub
     public let renderer: PrismMetalRenderer?
+    public let tipJar = TipJarStore()
     public private(set) var hardwareCapabilities: HardwareVideoCapabilities
 
     public var selectedTab: AppNavigationTab = .home
@@ -217,6 +218,7 @@ public final class AppViewModel {
     }
 
     public func bootstrap() async {
+        tipJar.start()
         hardwareCapabilities = HardwareVideoCapabilities.detect()
         qualityConfig.displayNativeWidth = hardwareCapabilities.displayPixelWidth
         qualityConfig.displayNativeHeight = hardwareCapabilities.displayPixelHeight

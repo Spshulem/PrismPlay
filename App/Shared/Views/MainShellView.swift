@@ -109,10 +109,10 @@ public struct MainShellView: View {
                 }
 
                 Section("App") {
-                    navButton("Settings & Licenses", systemImage: "gearshape", tab: .settings)
+                    navButton("Settings & About", systemImage: "gearshape", tab: .settings)
                 }
             }
-            .navigationTitle("PrismPlay")
+            .navigationTitle(AppBrandInfo.appName)
         } detail: {
             detailContent(for: model.selectedTab)
         }
