@@ -28,7 +28,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>GCSupportedGameControllers</key>
 	<array>
 		<dict>
@@ -50,8 +50,12 @@
 	<array>
 		<string>_nvstream._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>PrismPlay uses WebRTC media frameworks that support camera capture; PrismPlay does not access your camera during normal cloud or remote game streaming.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>PrismPlay discovers local consoles and game streaming hosts on your home network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>PrismPlay optionally supports microphone audio for WebRTC in-game voice chat during streaming sessions.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

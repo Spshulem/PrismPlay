@@ -67,7 +67,7 @@ public enum AppBrandInfo {
             fallbackPriceLabel: "$1.99"
         ),
         TipTier(
-            id: "\(tipProductIDPrefix).medium",
+            id: "\(tipProductIDPrefix).plus",
             title: "Medium Tip",
             subtitle: "Fuel a coding session",
             sfSymbol: "heart.fill",
