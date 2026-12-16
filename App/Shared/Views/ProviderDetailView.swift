@@ -245,10 +245,14 @@ public struct ProviderDetailView: View {
         .pickerStyle(.segmented)
     }
 
-    private func providerIDBinding(for gfn: GFNProvider) -> Binding<GFNLoginProvider> {
+    private func loginPartnerIDBinding(for gfn: GFNProvider) -> Binding<String> {
         Binding(
-            get: { gfn.selectedLoginProvider },
-            set: { gfn.selectedLoginProvider = $0 }
+            get: { gfn.selectedLoginProvider.idpId },
+            set: { newID in
+                if let match = gfn.availableLoginProviders.first(where: { $0.idpId == newID }) {
+                    gfn.selectedLoginProvider = match
+                }
+            }
         )
     }
 
@@ -259,9 +263,9 @@ public struct ProviderDetailView: View {
         if shouldShow {
             HStack(spacing: 12) {
                 if !gfn.authState.isSignedIn, !gfn.availableLoginProviders.isEmpty {
-                    Picker("Login Partner", selection: providerIDBinding(for: gfn)) {
+                    Picker("Login Partner", selection: loginPartnerIDBinding(for: gfn)) {
                         ForEach(gfn.availableLoginProviders) { partner in
-                            Text(partner.displayName).tag(partner)
+                            Text(partner.displayName).tag(partner.idpId)
                         }
                     }
                 }

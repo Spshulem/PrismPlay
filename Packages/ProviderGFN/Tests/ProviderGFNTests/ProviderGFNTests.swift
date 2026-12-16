@@ -410,7 +410,7 @@ struct ProviderGFNTests {
             return "\(header).\(payload).sig"
         }
 
-        let client = GFNAuthClient()
+        let client = GFNAuthClient(keychain: .inMemory())
         await client.clearSession()
         defer { Task { await client.clearSession() } }
 
@@ -440,5 +440,36 @@ struct ProviderGFNTests {
         #expect(preserved.refreshToken == "native-refresh")
         #expect(preserved.serviceToken == nativeJWT)
         #expect(preserved.membershipTier == "ULTIMATE")
+    }
+
+    @Test("GFN serviceUrls parser defaults login partner to NVIDIA and matches nvidiaDirect idpId")
+    func loginProvidersDefaultToNvidia() {
+        let json = """
+        {
+          "gfnServiceInfo": {
+            "gfnServiceEndpoints": [
+              {
+                "idpId": "partner-kdd",
+                "loginProviderCode": "KDD",
+                "loginProviderDisplayName": "au",
+                "streamingServiceUrl": "https://prod.kdd.geforcenow.nvidiagrid.net/",
+                "loginProviderPriority": 5
+              },
+              {
+                "idpId": "\(GFNEndpoints.defaultIdpID)",
+                "loginProviderCode": "NVIDIA",
+                "loginProviderDisplayName": "NVIDIA",
+                "streamingServiceUrl": "\(GFNEndpoints.defaultStreamingURL)",
+                "loginProviderPriority": 1
+              }
+            ]
+          }
+        }
+        """
+        let providers = GFNAuthClient.parseLoginProviders(from: Data(json.utf8))
+        #expect(providers.count == 2)
+        #expect(providers[0].code == "NVIDIA")
+        #expect(providers[0].idpId == GFNLoginProvider.nvidiaDirect.idpId)
+        #expect(providers[0] == GFNLoginProvider.nvidiaDirect)
     }
 }

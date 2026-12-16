@@ -80,7 +80,11 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         if let providers = try? await authClient.fetchLoginProviders(), !providers.isEmpty {
             await MainActor.run {
                 availableLoginProviders = providers
-                if !providers.contains(where: { $0.idpId == selectedLoginProvider.idpId }) {
+                if let exactMatch = providers.first(where: { $0.idpId == selectedLoginProvider.idpId }) {
+                    selectedLoginProvider = exactMatch
+                } else if let nvidia = providers.first(where: { $0.code.uppercased() == "NVIDIA" }) {
+                    selectedLoginProvider = nvidia
+                } else {
                     selectedLoginProvider = providers[0]
                 }
             }

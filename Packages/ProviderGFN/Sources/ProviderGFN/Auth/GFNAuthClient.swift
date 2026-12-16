@@ -59,7 +59,7 @@ public nonisolated struct GFNLoginProvider: Identifiable, Hashable, Codable, Equ
         code: "NVIDIA",
         displayName: "NVIDIA",
         streamingServiceUrl: GFNEndpoints.defaultStreamingURL,
-        priority: 0
+        priority: 1
     )
 }
 
@@ -328,7 +328,8 @@ public actor GFNAuthClient {
               let endpoints = decoded.gfnServiceInfo?.gfnServiceEndpoints
         else { return [] }
 
-        let defaultCode = decoded.gfnServiceInfo?.defaultProvider ?? decoded.defaultProvider
+        let rawDefault = decoded.gfnServiceInfo?.defaultProvider ?? decoded.defaultProvider ?? ""
+        let defaultCode = rawDefault.isEmpty ? "NVIDIA" : rawDefault
         let preferred = Set(decoded.gfnServiceInfo?.loginPreferredProviders ?? decoded.loginPreferredProviders ?? [])
 
         return endpoints.map { entry in

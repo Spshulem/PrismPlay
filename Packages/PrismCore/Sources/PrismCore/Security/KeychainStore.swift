@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import Synchronization
 
 public enum KeychainError: Error, LocalizedError, Sendable {
     case unexpectedStatus(OSStatus)
@@ -15,19 +16,55 @@ public enum KeychainError: Error, LocalizedError, Sendable {
     }
 }
 
+private final class EphemeralKeychainBacking: Sendable {
+    private let storage = Mutex<[String: Data]>([:])
+
+    func save(_ data: Data, account: String) {
+        storage.withLock { $0[account] = data }
+    }
+
+    func load(account: String) -> Data? {
+        storage.withLock { $0[account] }
+    }
+
+    func delete(account: String) {
+        _ = storage.withLock { $0.removeValue(forKey: account) }
+    }
+}
+
 public struct KeychainStore: Sendable {
     public let service: String
+    private let ephemeral: EphemeralKeychainBacking?
 
     public init(service: String = "org.prismplay.credentials") {
         self.service = service
+        self.ephemeral = nil
     }
 
-    public func save(_ data: Data, account: String) throws {
-        let baseQuery: [String: Any] = [
+    private init(service: String, ephemeral: EphemeralKeychainBacking) {
+        self.service = service
+        self.ephemeral = ephemeral
+    }
+
+    public static func inMemory(service: String = "org.prismplay.tests") -> KeychainStore {
+        KeychainStore(service: service, ephemeral: EphemeralKeychainBacking())
+    }
+
+    private func baseQuery(account: String) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecUseDataProtectionKeychain as String: true,
         ]
+    }
+
+    public func save(_ data: Data, account: String) throws {
+        if let ephemeral {
+            ephemeral.save(data, account: account)
+            return
+        }
+        let baseQuery = baseQuery(account: account)
         SecItemDelete(baseQuery as CFDictionary)
 
         var insertQuery = baseQuery
@@ -46,16 +83,15 @@ public struct KeychainStore: Sendable {
     }
 
     public func load(account: String) throws -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
+        if let ephemeral {
+            return ephemeral.load(account: account)
+        }
+        var query = baseQuery(account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound {
+        if status == errSecItemNotFound || status == errSecMissingEntitlement {
             return nil
         }
         guard status == errSecSuccess else {
@@ -70,13 +106,13 @@ public struct KeychainStore: Sendable {
     }
 
     public func delete(account: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
+        if let ephemeral {
+            ephemeral.delete(account: account)
+            return
+        }
+        let query = baseQuery(account: account)
         let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
+        guard status == errSecSuccess || status == errSecItemNotFound || status == errSecMissingEntitlement else {
             throw KeychainError.unexpectedStatus(status)
         }
     }
