@@ -250,7 +250,13 @@ public final class AppViewModel {
         qualityConfig.displayNativeWidth = hardwareCapabilities.displayPixelWidth
         qualityConfig.displayNativeHeight = hardwareCapabilities.displayPixelHeight
         qualityConfig.displaySupportsHDR = hardwareCapabilities.supportsHDRDisplay
+        #if DEBUG
+        if !ProcessInfo.processInfo.arguments.contains("-qa-capture") {
+            await registry.restoreAllSessions()
+        }
+        #else
         await registry.restoreAllSessions()
+        #endif
 
         if !hasCompletedOnboarding {
             let hasExistingActivity = !favoriteItems.isEmpty

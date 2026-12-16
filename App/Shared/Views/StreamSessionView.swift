@@ -21,6 +21,13 @@ public struct StreamSessionView: View {
                 ContentUnavailableView("Metal Renderer Unavailable", systemImage: "exclamationmark.triangle")
             }
 
+            #if DEBUG && os(macOS)
+            if ProcessInfo.processInfo.arguments.contains("-qa-capture") && model.isSelfTestActive {
+                qaMacSelfTestBackdrop
+                    .ignoresSafeArea()
+            }
+            #endif
+
             #if os(iOS)
             if !model.showVirtualGamepad && !model.isSelfTestActive {
                 TouchTrackpadSurface(inputHub: model.inputHub)
@@ -262,6 +269,49 @@ public struct StreamSessionView: View {
             .padding(.vertical, 2)
             .background(.white.opacity(0.18), in: Capsule())
     }
+
+    #if DEBUG && os(macOS)
+    private var qaMacSelfTestBackdrop: some View {
+        GeometryReader { geo in
+            let bandH = geo.size.height / 3.0
+            VStack(spacing: 0) {
+                Canvas { ctx, size in
+                    ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.08, green: 0.11, blue: 0.16)))
+                    var x: CGFloat = 0
+                    while x < size.width {
+                        ctx.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(.white.opacity(0.08)))
+                        x += 12
+                    }
+                    let beamX = size.width * 0.56
+                    ctx.fill(
+                        Path(CGRect(x: beamX - 24, y: 0, width: 48, height: size.height)),
+                        with: .linearGradient(
+                            Gradient(colors: [.clear, .cyan.opacity(0.95), .clear]),
+                            startPoint: CGPoint(x: beamX - 24, y: 0),
+                            endPoint: CGPoint(x: beamX + 24, y: 0)
+                        )
+                    )
+                }
+                .frame(height: bandH)
+
+                LinearGradient(
+                    colors: [Color(red: 0.02, green: 0.06, blue: 0.14), Color(red: 0.0, green: 0.85, blue: 0.94)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(height: bandH)
+
+                HStack(spacing: 0) {
+                    Color(red: 0.16, green: 0.48, blue: 0.54)
+                    Color(red: 0.28, green: 0.68, blue: 0.76)
+                    Color(red: 0.34, green: 0.72, blue: 0.80)
+                    Color(red: 0.78, green: 0.76, blue: 0.70)
+                }
+                .frame(height: bandH)
+            }
+        }
+    }
+    #endif
 }
 
 #if os(iOS)

@@ -97,7 +97,101 @@ public struct MainShellView: View {
         #endif
     }
 
+    @ViewBuilder
     private var splitShell: some View {
+        #if DEBUG && os(macOS)
+        if ProcessInfo.processInfo.arguments.contains("-qa-capture") {
+            qaOpaqueSplitShell
+        } else {
+            nativeSplitShell
+        }
+        #else
+        nativeSplitShell
+        #endif
+    }
+
+    #if DEBUG && os(macOS)
+    private var qaOpaqueSplitShell: some View {
+        HStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(AppBrandInfo.appName)
+                        .font(.title3.bold())
+                        .padding(.horizontal, 12)
+                        .padding(.top, 14)
+                        .padding(.bottom, 6)
+
+                    qaSectionTitle("Overview")
+                    qaSidebarRow("Home Hub", systemImage: "square.grid.2x2", selected: model.selectedTab == .home)
+                    qaSidebarRow("5K / HDR Video Lab", systemImage: "sparkles.tv", selected: model.selectedTab == .videoLab)
+
+                    qaSectionTitle("Streaming Providers")
+                        .padding(.top, 10)
+                    ForEach(model.visibleProviders, id: \.descriptor.id) { provider in
+                        HStack(spacing: 10) {
+                            ProviderBrandIcon(providerID: provider.descriptor.id, size: 20)
+                            Text(provider.descriptor.displayName)
+                                .font(.callout)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(
+                            model.selectedTab == .provider(provider.descriptor.id)
+                                ? Color.accentColor.opacity(0.24)
+                                : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                    }
+                    HStack(spacing: 10) {
+                        Image(systemName: "slider.horizontal.3")
+                        Text("Customize Services…")
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+
+                    qaSectionTitle("App")
+                        .padding(.top, 10)
+                    qaSidebarRow("Settings & About", systemImage: "gearshape", selected: model.selectedTab == .settings)
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 16)
+            }
+            .frame(width: 248)
+            .background(Color(red: 0.10, green: 0.11, blue: 0.15))
+
+            Divider()
+
+            detailContent(for: model.selectedTab)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func qaSectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
+    }
+
+    private func qaSidebarRow(_ title: String, systemImage: String, selected: Bool) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                selected ? Color.accentColor.opacity(0.24) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+    }
+    #endif
+
+    private var nativeSplitShell: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List {
                 Section("Overview") {

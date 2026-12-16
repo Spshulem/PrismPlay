@@ -1,5 +1,8 @@
 import PrismCore
 import SwiftUI
+#if DEBUG && os(macOS)
+import AppKit
+#endif
 
 @main
 struct PrismPlayApp: App {
@@ -112,6 +115,41 @@ struct PrismPlayApp: App {
         default:
             break
         }
+        #if os(macOS)
+        if let capIdx = args.firstIndex(of: "-qa-capture"), capIdx + 1 < args.count {
+            let outputPath = args[capIdx + 1]
+            Task { @MainActor in
+                NSApp.setActivationPolicy(.regular)
+                NSApp.appearance = NSAppearance(named: .darkAqua)
+                NSApp.activate(ignoringOtherApps: true)
+                try? await Task.sleep(for: .milliseconds(1600))
+                let window = NSApp.windows.reversed().first { win in
+                    win.frame.width > 200 && win.frame.height > 200
+                }
+                window?.appearance = NSAppearance(named: .darkAqua)
+                window?.makeKeyAndOrderFront(nil)
+                let targetWindow = window?.attachedSheet ?? window
+                targetWindow?.appearance = NSAppearance(named: .darkAqua)
+                if let win = targetWindow,
+                   let view = win.contentView
+                {
+                    if window?.attachedSheet == nil {
+                        win.setContentSize(NSSize(width: 1280, height: 800))
+                        try? await Task.sleep(for: .milliseconds(450))
+                    }
+                    view.layoutSubtreeIfNeeded()
+                    let bounds = view.bounds
+                    if let rep = view.bitmapImageRepForCachingDisplay(in: bounds) {
+                        view.cacheDisplay(in: bounds, to: rep)
+                        if let png = rep.representation(using: .png, properties: [:]) {
+                            try? png.write(to: URL(fileURLWithPath: outputPath))
+                        }
+                    }
+                }
+                exit(0)
+            }
+        }
+        #endif
     }
     #endif
 }
