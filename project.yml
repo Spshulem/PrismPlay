@@ -83,7 +83,7 @@ targets:
       properties:
         CFBundleDisplayName: PrismPlay
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "3"
+        CFBundleVersion: "4"
         LSApplicationCategoryType: public.app-category.games
         NSBluetoothAlwaysUsageDescription: PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.
         NSLocalNetworkUsageDescription: PrismPlay discovers local consoles and game streaming hosts on your home network.
@@ -142,7 +142,7 @@ targets:
       properties:
         CFBundleDisplayName: PrismPlay
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "3"
+        CFBundleVersion: "4"
         CADisableMinimumFrameDurationOnPhone: true
         UILaunchScreen:
           UIColorName: ""
@@ -207,7 +207,7 @@ targets:
       properties:
         CFBundleDisplayName: PrismPlay
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "3"
+        CFBundleVersion: "4"
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations: {}

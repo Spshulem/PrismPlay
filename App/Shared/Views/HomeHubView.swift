@@ -241,9 +241,7 @@ public struct HomeHubView: View {
         }
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Image(systemName: d.sfSymbolName)
-                    .font(.title2)
-                    .foregroundStyle(accent)
+                ProviderBrandIcon(providerID: d.id, size: 40)
                 Spacer()
                 Text(d.shortTag)
                     .font(.caption2.weight(.semibold))
@@ -253,6 +251,7 @@ public struct HomeHubView: View {
             }
             Text(d.displayName)
                 .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
             Text(d.subtitle)
                 .font(.caption)
                 .foregroundStyle(.secondary)

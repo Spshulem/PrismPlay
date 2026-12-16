@@ -12,9 +12,9 @@ private nonisolated let gfnLog = Logger(subsystem: "org.prismplay", category: "G
 public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable {
     public let descriptor = ProviderDescriptor(
         id: .geforceNow,
-        displayName: "PC Cloud Stream",
-        shortTag: "5K · 120Hz · HDR10",
-        subtitle: "GeForce NOW-compatible WebRTC + Direct NVST Main10/AV1",
+        displayName: "GeForce NOW",
+        shortTag: "Up to 5K · 120Hz",
+        subtitle: "Stream your Steam, Epic & Ubisoft PC games from the cloud",
         sfSymbolName: "bolt.horizontal.icloud",
         accentHex: 0x76B900,
         maturity: .ready,

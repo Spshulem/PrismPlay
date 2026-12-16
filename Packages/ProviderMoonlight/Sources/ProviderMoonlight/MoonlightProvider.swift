@@ -7,9 +7,9 @@ import PrismMedia
 public final class MoonlightProvider: NSObject, HostManagementCapability, @unchecked Sendable {
     public let descriptor = ProviderDescriptor(
         id: .moonlight,
-        displayName: "Home PC (Moonlight/Sunshine)",
-        shortTag: "5K · 120Hz · HDR10",
-        subtitle: "Clean-room MIT Sunshine & Apollo LAN/WAN host streaming",
+        displayName: "Moonlight & Sunshine",
+        shortTag: "Home PC",
+        subtitle: "Stream directly from your own home gaming PC",
         sfSymbolName: "moon.stars",
         accentHex: 0x5E5CE6,
         maturity: .ready,

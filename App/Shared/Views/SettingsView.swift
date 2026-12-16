@@ -303,13 +303,19 @@ public struct SettingsView: View {
             ForEach(model.registry.providers, id: \.descriptor.id) { provider in
                 ViewThatFits(in: .horizontal) {
                     HStack {
-                        Label(provider.descriptor.displayName, systemImage: provider.descriptor.sfSymbolName)
+                        HStack(spacing: 10) {
+                            ProviderBrandIcon(providerID: provider.descriptor.id, size: 22)
+                            Text(provider.descriptor.displayName)
+                        }
                         Spacer()
                         accountRowStatus(provider)
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        Label(provider.descriptor.displayName, systemImage: provider.descriptor.sfSymbolName)
-                            .font(.subheadline.weight(.medium))
+                        HStack(spacing: 10) {
+                            ProviderBrandIcon(providerID: provider.descriptor.id, size: 22)
+                            Text(provider.descriptor.displayName)
+                        }
+                        .font(.subheadline.weight(.medium))
                         HStack {
                             accountRowStatus(provider)
                         }

@@ -245,8 +245,10 @@ public struct MainShellView: View {
     }
 
     private func providerRowLabel(_ provider: any StreamingProvider) -> some View {
-        HStack {
-            Label(provider.descriptor.displayName, systemImage: provider.descriptor.sfSymbolName)
+        HStack(spacing: 10) {
+            ProviderBrandIcon(providerID: provider.descriptor.id, size: 22)
+            Text(provider.descriptor.displayName)
+                .lineLimit(1)
             Spacer()
             if provider.authState.isSignedIn {
                 Image(systemName: "checkmark.circle.fill")

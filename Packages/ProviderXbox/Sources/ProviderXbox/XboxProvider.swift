@@ -47,9 +47,9 @@ public final class XboxProvider: NSObject, StreamingProvider, @unchecked Sendabl
         if mode == .xboxRemote {
             self.descriptor = ProviderDescriptor(
                 id: .xboxRemote,
-                displayName: "Console Remote (Xbox)",
-                shortTag: "xHome · 1080p",
-                subtitle: "Stream your own Series X|S or Xbox One over LAN or WAN",
+                displayName: "Xbox Remote Play",
+                shortTag: "Your Xbox",
+                subtitle: "Stream games directly from your Xbox Series X|S or Xbox One",
                 sfSymbolName: "tv.and.mediabox",
                 accentHex: 0x107C10,
                 maturity: .ready,
@@ -63,9 +63,9 @@ public final class XboxProvider: NSObject, StreamingProvider, @unchecked Sendabl
         } else {
             self.descriptor = ProviderDescriptor(
                 id: .xboxCloud,
-                displayName: "Console Cloud Stream",
-                shortTag: "xCloud · WebRTC",
-                subtitle: "Microsoft xCloud WebRTC streaming with native haptics",
+                displayName: "Xbox Cloud Gaming",
+                shortTag: "Game Pass",
+                subtitle: "Play Xbox Game Pass games instantly from the cloud",
                 sfSymbolName: "gamecontroller.fill",
                 accentHex: 0x107C10,
                 maturity: .ready,

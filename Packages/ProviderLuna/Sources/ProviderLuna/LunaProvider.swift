@@ -11,9 +11,9 @@ private nonisolated let lunaLog = Logger(subsystem: "org.prismplay", category: "
 public final class LunaProvider: NSObject, StreamingProvider, @unchecked Sendable {
     public let descriptor = ProviderDescriptor(
         id: .amazonLuna,
-        displayName: "Cloud Library (Luna)",
-        shortTag: "1080p · 60Hz",
-        subtitle: "Stream Amazon Luna & Prime Gaming directly in PrismPlay's full-screen Web Portal",
+        displayName: "Amazon Luna",
+        shortTag: "Web Portal",
+        subtitle: "Play Amazon Luna & Prime Gaming in fullscreen",
         sfSymbolName: "waveform.path.ecg.rectangle",
         accentHex: 0x9146FF,
         maturity: .ready,

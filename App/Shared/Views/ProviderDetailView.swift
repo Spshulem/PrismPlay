@@ -288,9 +288,7 @@ public struct ProviderDetailView: View {
         let accent = Color(hex: d.accentHex)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
-                Image(systemName: d.sfSymbolName)
-                    .font(.largeTitle)
-                    .foregroundStyle(accent)
+                ProviderBrandIcon(providerID: d.id, size: 48)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(d.displayName)
                         .font(.title3.bold())

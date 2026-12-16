@@ -217,9 +217,9 @@ public actor PSPlusCloudClient {
 public final class PlayStationRemoteProvider: NSObject, HostManagementCapability, @unchecked Sendable {
     public let descriptor = ProviderDescriptor(
         id: .playStationRemote,
-        displayName: "Remote Console (PS)",
-        shortTag: "4K · 60Hz · HDR10",
-        subtitle: "Clean-room MIT PS4/PS5 LAN & WAN console streaming + DualSense haptics",
+        displayName: "PlayStation Remote Play",
+        shortTag: "PS5 & PS4",
+        subtitle: "Stream your PS5 or PS4 at home or over the internet",
         sfSymbolName: "gamecontroller",
         accentHex: 0x00439C,
         maturity: .ready,
@@ -545,9 +545,9 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
 public final class PlayStationCloudProvider: NSObject, StreamingProvider, @unchecked Sendable {
     public let descriptor = ProviderDescriptor(
         id: .playStationCloud,
-        displayName: "Console Cloud (PS+)",
-        shortTag: "4K · 60Hz · HDR10",
-        subtitle: "Live PS Plus Premium cloud catalog · Direct cloud play requires Sony PS5/Portal attestation",
+        displayName: "PlayStation Plus Cloud",
+        shortTag: "PS+ Catalog",
+        subtitle: "Browse the PlayStation Plus Premium cloud catalog",
         sfSymbolName: "sparkles.tv",
         accentHex: 0x0070D1,
         maturity: .ready,

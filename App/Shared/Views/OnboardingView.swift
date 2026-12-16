@@ -121,7 +121,7 @@ public struct OnboardingView: View {
                     .font(.title.bold())
                     .multilineTextAlignment(.center)
 
-                Text("One native Apple app to stream your cloud PC libraries and local consoles—free, open source, and built for maximum picture quality.")
+                Text("Play your cloud games and home consoles in one fast, free Apple app.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -133,8 +133,8 @@ public struct OnboardingView: View {
                 featureRow(
                     systemImage: "sparkles.tv",
                     tint: .blue,
-                    title: "Up to 5K, 120Hz & 10-bit HDR10",
-                    detail: "Hardware Metal & VideoToolbox decoding automatically matches your active screen's resolution and refresh rate."
+                    title: "Crisp, Smooth Picture",
+                    detail: "Automatically matches your screen—up to 5K, 120Hz, and HDR."
                 )
 
                 Divider()
@@ -142,8 +142,8 @@ public struct OnboardingView: View {
                 featureRow(
                     systemImage: "gamecontroller.fill",
                     tint: .purple,
-                    title: "Controllers, Haptics & Web Portals",
-                    detail: "Play with DualSense, Xbox, MFi gamepads, keyboard & mouse, or an on-screen touch controller—in native catalogs or fullscreen Web Portals."
+                    title: "Play Your Way",
+                    detail: "Use PlayStation, Xbox, or MFi controllers, keyboard & mouse, or on-screen touch controls."
                 )
 
                 Divider()
@@ -151,8 +151,8 @@ public struct OnboardingView: View {
                 featureRow(
                     systemImage: "lock.shield.fill",
                     tint: .green,
-                    title: "Your Accounts. Zero Tracking.",
-                    detail: "Sign in directly to your own subscriptions or pair consoles on your Wi-Fi. All tokens stay in Apple Keychain on your device."
+                    title: "Your Accounts Stay Private",
+                    detail: "Sign in with your own subscriptions or link your consoles. Zero tracking, zero extra fees."
                 )
             }
             .padding(16)
@@ -186,7 +186,7 @@ public struct OnboardingView: View {
                 Text("What Do You Play On?")
                     .font(.title2.bold())
 
-                Text("Pick the cloud services and consoles you want on your Home Hub. Leaving everything unchecked shows all supported options, and you can change this anytime.")
+                Text("Pick the services and consoles you use. You can change this anytime.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -221,6 +221,11 @@ public struct OnboardingView: View {
                     serviceSelectionRow(provider)
                 }
             }
+
+            Text("Sign in with your own accounts. \(AppBrandInfo.appName) is an independent open-source app.")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .padding(.top, 2)
         }
     }
 
@@ -228,8 +233,6 @@ public struct OnboardingView: View {
         let d = provider.descriptor
         let isSelected = selectedProviders.contains(d.id)
         let accent = Color(hex: d.accentHex)
-        let kindLabel = d.supportsConsoleTargets ? "Local Console / PC" : "Cloud Service"
-        let isWebPortalOnly = !d.supportsCatalog && ProviderWebPortalConfig.url(for: d.id) != nil
 
         return Button {
             if isSelected {
@@ -239,47 +242,32 @@ public struct OnboardingView: View {
             }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: d.sfSymbolName)
-                    .font(.title3)
-                    .foregroundStyle(accent)
-                    .frame(width: 36, height: 36)
-                    .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                ProviderBrandIcon(providerID: d.id, size: 44)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(d.displayName)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text(isWebPortalOnly ? "Web Portal" : d.maxResolutionLabel)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.secondary.opacity(0.12), in: Capsule())
-                    }
+                    Text(d.displayName)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     Text(d.subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
-
-                    Text(kindLabel)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Spacer(minLength: 8)
 
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.5))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.45))
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .prismGlassCard(cornerRadius: 14, tint: isSelected ? accent : nil, interactive: true)
+            .prismGlassCard(cornerRadius: 16, tint: isSelected ? accent : nil, interactive: true)
             .overlay {
                 if isSelected {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(accent.opacity(0.65), lineWidth: 1.5)
                 }
             }
@@ -315,15 +303,15 @@ public struct OnboardingView: View {
 
         return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Everything Is Configured")
+                Text("You're All Set")
                     .font(.title2.bold())
-                Text("Here is what to do next based on your \(effectiveProviderIDs.count) active service\(effectiveProviderIDs.count == 1 ? "" : "s").")
+                Text("Quick tips for your \(effectiveProviderIDs.count) active service\(effectiveProviderIDs.count == 1 ? "" : "s").")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Label("Display & Controls Ready", systemImage: "display")
+                Label("Screen & Controls", systemImage: "display")
                     .font(.subheadline.weight(.semibold))
 
                 HStack(spacing: 8) {
@@ -333,13 +321,13 @@ public struct OnboardingView: View {
 
                 Text(
                     controllerCount > 0
-                        ? "\(controllerCount) game controller\(controllerCount == 1 ? "" : "s") connected and ready for rumble & trigger haptics."
-                        : "No Bluetooth controller connected right now—pair one in Bluetooth Settings anytime, or enable the touch gamepad below."
+                        ? "\(controllerCount) controller\(controllerCount == 1 ? "" : "s") connected and ready to play."
+                        : "Pair a PlayStation, Xbox, or MFi controller in Bluetooth Settings anytime, or toggle on-screen touch controls below."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-                Toggle("Enable On-Screen Touch Gamepad", isOn: $model.qualityConfig.enableVirtualGamepad)
+                Toggle("On-Screen Touch Controller", isOn: $model.qualityConfig.enableVirtualGamepad)
                     .font(.subheadline)
             }
             .padding(14)
@@ -348,9 +336,9 @@ public struct OnboardingView: View {
 
             if hasSelectedCloudProvider {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("For Cloud Streaming Services", systemImage: "cloud.fill")
+                    Label("Cloud Services", systemImage: "cloud.fill")
                         .font(.subheadline.weight(.semibold))
-                    Text("Tap any service card on Home Hub to sign into your own account for the native catalog, or switch to the Web Portal tab inside the service for fullscreen browser play with saved login sessions.")
+                    Text("Tap any service on your Home Hub to sign in and browse your games, or open it fullscreen inside the built-in browser.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -361,9 +349,9 @@ public struct OnboardingView: View {
 
             if hasSelectedConsoleProvider {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("For Home Consoles & Local PCs", systemImage: "wifi")
+                    Label("PlayStation, Xbox & Home PC", systemImage: "wifi")
                         .font(.subheadline.weight(.semibold))
-                    Text("Make sure Remote Play is enabled on your console or host on the same Wi-Fi network, then tap Discover and Pair using your console's PIN or account link.")
+                    Text("Turn on Remote Play on your console or PC. Sign into your PlayStation Network account to find linked PS5s automatically—even away from home—or scan your Wi-Fi to pair.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -373,16 +361,16 @@ public struct OnboardingView: View {
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Label("Want to Test Without Signing In?", systemImage: "waveform.path.ecg")
+                Label("Try a Quick Demo", systemImage: "play.circle")
                     .font(.subheadline.weight(.semibold))
-                Text("Run the built-in Metal 120Hz HDR & Controller Self-Test to verify video smoothness, frame telemetry, and haptics immediately.")
+                Text("Preview smooth 120Hz video and controller vibration right away without signing in.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button {
                     model.completeOnboarding(selectedProviders: selectedProviders, launchSelfTest: true)
                     dismiss()
                 } label: {
-                    Label("Launch 120Hz HDR & Haptics Self-Test", systemImage: "play.circle")
+                    Label("Run Display & Controller Test", systemImage: "play.circle")
                         .frame(maxWidth: .infinity)
                 }
                 .prismSecondaryGlassButton()

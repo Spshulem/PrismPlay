@@ -11,9 +11,9 @@ private nonisolated let boosteroidLog = Logger(subsystem: "org.prismplay", categ
 public final class BoosteroidProvider: NSObject, StreamingProvider, @unchecked Sendable {
     public let descriptor = ProviderDescriptor(
         id: .boosteroid,
-        displayName: "Cloud PC (Boosteroid)",
-        shortTag: "4K · 120Hz · HDR10",
-        subtitle: "OpenStroid WebRTC cloud VM + VideoToolbox Main10",
+        displayName: "Boosteroid",
+        shortTag: "Up to 4K · 120Hz",
+        subtitle: "Stream your PC game library on high-speed cloud rigs",
         sfSymbolName: "cloud.bolt",
         accentHex: 0x3370FF,
         maturity: .ready,
