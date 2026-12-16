@@ -67,6 +67,34 @@ public struct SettingsView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
+            Button {
+                model.presentFeedbackSheet()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "bubble.left.and.text.bubble.right")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.tint)
+                        .frame(width: 24)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Send Feedback")
+                            .foregroundStyle(.primary)
+                        Text("Report bugs or suggest features to Context Limit")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    Image(systemName: "paperplane")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
             externalLinkRow(
                 title: "Source Code on GitHub",
                 subtitle: AppBrandInfo.repositoryDisplayPath,
@@ -75,8 +103,8 @@ public struct SettingsView: View {
             )
 
             externalLinkRow(
-                title: "Report an Issue or Suggestion",
-                subtitle: "GitHub Issues & Feature Requests",
+                title: "Public GitHub Issues",
+                subtitle: "Open or track issues on GitHub",
                 systemImage: "exclamationmark.bubble",
                 destination: AppBrandInfo.issuesURL
             )
@@ -341,7 +369,7 @@ public struct SettingsView: View {
 
             disclaimerRow(
                 title: "On-Device Privacy",
-                bodyText: "Credentials and pairing keys are stored locally in Apple Keychain on your device and are sent only to the services you connect to. There are no telemetry collectors, third-party analytics SDKs, or intermediary servers."
+                bodyText: "Credentials and pairing keys are stored locally in Apple Keychain on your device and are sent only to the services you connect to. There are no automatic telemetry collectors, third-party analytics SDKs, or background tracking—and optional feedback is transmitted only when you explicitly submit the Send Feedback form."
             )
 
             disclaimerRow(

@@ -47,6 +47,9 @@ public struct MainShellView: View {
         .sheet(isPresented: $model.isShowingOnboarding) {
             OnboardingView(model: model)
         }
+        .sheet(isPresented: $model.isShowingFeedbackSheet) {
+            FeedbackSheetView(model: model)
+        }
         .sheet(item: $model.activeDeviceCodePrompt) { prompt in
             DeviceCodeAuthSheet(
                 prompt: prompt,

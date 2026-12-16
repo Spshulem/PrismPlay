@@ -9,6 +9,9 @@ import ProviderLuna
 import ProviderMoonlight
 import ProviderPlayStation
 import ProviderXbox
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public enum AppNavigationTab: Hashable, Sendable {
     case home
@@ -30,6 +33,7 @@ public final class AppViewModel {
     public let inputHub: UnifiedInputHub
     public let renderer: PrismMetalRenderer?
     public let tipJar = TipJarStore()
+    public let feedbackClient = BuildBetterFeedbackClient(endpoint: AppBrandInfo.feedbackEndpointURL)
     public private(set) var hardwareCapabilities: HardwareVideoCapabilities
 
     public var selectedTab: AppNavigationTab = .home
@@ -68,6 +72,8 @@ public final class AppViewModel {
     public var isShowingOnboarding = false
     public var onboardingStartStep: OnboardingStartStep = .welcome
     public private(set) var enabledProviderIDs: Set<ProviderID>
+    public var isShowingFeedbackSheet = false
+    public var feedbackInitialProviderID: ProviderID?
 
     private let qualityDefaultsKey = "prismplay.qualityConfig.v2"
     private let favoritesDefaultsKey = "prismplay.favorites.v1"
@@ -253,9 +259,17 @@ public final class AppViewModel {
         #if DEBUG
         if !ProcessInfo.processInfo.arguments.contains("-qa-capture") {
             await registry.restoreAllSessions()
+            let client = feedbackClient
+            Task {
+                _ = await client.flushPendingQueue()
+            }
         }
         #else
         await registry.restoreAllSessions()
+        let client = feedbackClient
+        Task {
+            _ = await client.flushPendingQueue()
+        }
         #endif
 
         if !hasCompletedOnboarding {
@@ -318,6 +332,43 @@ public final class AppViewModel {
         hasCompletedOnboarding = true
         UserDefaults.standard.set(true, forKey: onboardingCompletedKey)
         isShowingOnboarding = false
+    }
+
+    public func presentFeedbackSheet(providerID: ProviderID? = nil) {
+        if let providerID {
+            feedbackInitialProviderID = providerID
+        } else if let activeStreamProviderID {
+            feedbackInitialProviderID = activeStreamProviderID
+        } else if case let .provider(selectedID) = selectedTab {
+            feedbackInitialProviderID = selectedID
+        } else {
+            feedbackInitialProviderID = nil
+        }
+        isShowingFeedbackSheet = true
+    }
+
+    public func currentFeedbackDiagnostics() -> FeedbackDiagnostics {
+        let platform: String
+        #if os(macOS)
+        platform = "macOS"
+        #elseif os(visionOS)
+        platform = "visionOS"
+        #elseif canImport(UIKit)
+        platform = UIDevice.current.userInterfaceIdiom == .pad ? "iPadOS" : "iOS"
+        #else
+        platform = "Apple"
+        #endif
+
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let osVersion = "\(platform) \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+        let qualitySummary = "\(qualityConfig.effectiveResolutionSummary) · \(qualityConfig.frameRate.displayName) · \(qualityConfig.codec.displayName)"
+
+        return FeedbackDiagnostics(
+            appVersion: AppBrandInfo.versionDisplay,
+            platform: platform,
+            osVersion: osVersion,
+            qualitySummary: qualitySummary
+        )
     }
 
     public func resetQualityToRecommended() {

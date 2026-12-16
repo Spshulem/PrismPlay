@@ -54,6 +54,7 @@ public enum AppBrandInfo {
     public static let repositoryDisplayPath = "github.com/Spshulem/PrismPlay"
     public static let issuesURL = URL(string: "https://github.com/Spshulem/PrismPlay/issues")!
     public static let privacyPolicyURL = URL(string: "https://github.com/Spshulem/PrismPlay/blob/main/PRIVACY.md")!
+    public static let feedbackEndpointURL = URL(string: "https://www.contextlimit.llc/api/prismplay/feedback")!
 
     public static let tipProductIDPrefix = "com.spencershulem.prismplay.tip"
 

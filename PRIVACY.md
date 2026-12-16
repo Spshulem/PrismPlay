@@ -1,6 +1,6 @@
 # Privacy Policy for PrismPlay
 
-**Last updated:** December 15, 2026  
+**Last updated:** December 16, 2026  
 **Developer:** Spencer Shulem · Context Limit
 
 PrismPlay is a free, open-source cloud and remote game streaming client built for iOS, iPadOS, macOS, and visionOS. **We do not collect, store, track, sell, or share any of your personal data.**
@@ -29,11 +29,17 @@ PrismPlay is a free, open-source cloud and remote game streaming client built fo
 - Every feature of PrismPlay is 100% free.
 - If you choose to leave an optional tip, the transaction is processed directly by **Apple via StoreKit (In-App Purchase)**. Context Limit never sees or stores your payment card details or billing address.
 
-## 5. Third-Party Services
+## 5. Optional In-App Feedback
+
+- Submitting feedback via **Settings & About → Send Feedback** (or **Help → Send Feedback…** on macOS) is **100% optional and strictly user-initiated**.
+- When you press **Send**, PrismPlay transmits only the category, related streaming service (if chosen), your message, any optional name/reply-to email you entered, and non-personal app/device info (if enabled, such as app version, OS version, and stream quality preset) to Context Limit's **BuildBetter** workspace via `contextlimit.llc`.
+- In-app feedback never transmits streaming account tokens, cookies, console pairing keys, or automatic background telemetry.
+
+## 6. Third-Party Services
 
 When you connect to an external cloud streaming platform or open an external link, that platform's own privacy policy governs the data exchanged directly between your device and their servers.
 
-## 6. Contact & Questions
+## 7. Contact & Questions
 
-For privacy questions or bug reports, open an issue on the public GitHub repository:  
+For privacy questions or bug reports, use **Send Feedback** inside the app or open an issue on the public GitHub repository:  
 https://github.com/Spshulem/PrismPlay/issues

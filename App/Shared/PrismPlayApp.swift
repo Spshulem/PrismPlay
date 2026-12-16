@@ -59,6 +59,12 @@ struct PrismPlayApp: App {
                 }
                 .disabled(!model.isPresentingStream)
             }
+
+            CommandGroup(after: .help) {
+                Button("Send Feedback…") {
+                    model.presentFeedbackSheet()
+                }
+            }
         }
         #endif
 
@@ -112,6 +118,8 @@ struct PrismPlayApp: App {
             model.presentOnboarding(startingAt: .services)
         case "onboarding-ready":
             model.presentOnboarding(startingAt: .ready)
+        case "feedback":
+            model.presentFeedbackSheet()
         default:
             break
         }
