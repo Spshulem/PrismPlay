@@ -14,7 +14,7 @@ public final class ExternalDisplayCoordinator {
     private var externalWindow: UIWindow?
     private weak var attachedRenderer: PrismMetalRenderer?
     private var targetFPS: Int = 60
-    private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
     public init() {
         startObservingScreens()

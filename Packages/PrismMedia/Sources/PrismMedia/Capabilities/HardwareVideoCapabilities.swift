@@ -8,7 +8,7 @@ import AppKit
 import UIKit
 #endif
 
-#if canImport(MetalFX)
+#if canImport(MetalFX) && !os(tvOS)
 import MetalFX
 #endif
 
@@ -56,7 +56,7 @@ public struct HardwareVideoCapabilities: Equatable, Sendable {
         let gpuName = device?.name ?? "Unavailable"
 
         var metalFXSupported = false
-        #if canImport(MetalFX)
+        #if canImport(MetalFX) && !os(tvOS)
         if let device {
             metalFXSupported = MTLFXSpatialScalerDescriptor.supportsDevice(device)
         }

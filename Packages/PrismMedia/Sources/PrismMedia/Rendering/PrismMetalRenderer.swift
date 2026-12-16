@@ -10,7 +10,7 @@ import QuartzCore
 import Synchronization
 import VideoToolbox
 
-#if canImport(MetalFX)
+#if canImport(MetalFX) && !os(tvOS)
 import MetalFX
 #endif
 
@@ -218,7 +218,7 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
     private var frameTimestamps: [CFTimeInterval] = []
     private var lastMetricsEmit: CFTimeInterval = 0
 
-    #if canImport(MetalFX)
+    #if canImport(MetalFX) && !os(tvOS)
     private var spatialScaler: MTLFXSpatialScaler?
     private var scalerInputSize: (Int, Int) = (0, 0)
     private var scalerOutputSize: (Int, Int) = (0, 0)
@@ -477,7 +477,7 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             let targetW = max(2, Int(viewport.width.rounded()))
             let targetH = max(2, Int(viewport.height.rounded()))
 
-            #if canImport(MetalFX)
+            #if canImport(MetalFX) && !os(tvOS)
             if quality.enableMetalFXUpscaling,
                targetW > srcW,
                targetH > srcH,
@@ -777,7 +777,7 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         )
     }
 
-    #if canImport(MetalFX)
+    #if canImport(MetalFX) && !os(tvOS)
     private func ensureMetalFXScaler(
         inputWidth: Int,
         inputHeight: Int,
