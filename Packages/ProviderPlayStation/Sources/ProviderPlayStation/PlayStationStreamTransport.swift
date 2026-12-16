@@ -415,6 +415,17 @@ public final nonisolated class PlayStationStreamTransport: PSTakionDelegate, @un
         feedbackSender?.update(state)
     }
 
+    public func stopAndEnterRestMode() async {
+        if let ctrlChannel {
+            await ctrlChannel.sendStandby()
+            try? await Task.sleep(for: .milliseconds(180))
+        } else if let rudpChannel {
+            rudpChannel.sendStandby()
+            try? await Task.sleep(for: .milliseconds(180))
+        }
+        stop()
+    }
+
     public func stop() {
         let alreadyStopped = stateLock.withLock { st -> Bool in
             let was = st.stopped

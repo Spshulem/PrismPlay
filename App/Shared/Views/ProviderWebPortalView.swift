@@ -3,10 +3,15 @@ import SwiftUI
 #if !os(macOS)
 import UIKit
 #endif
+#if !os(tvOS)
 import WebKit
+#endif
 
 public enum ProviderWebPortalConfig {
     public static func url(for providerID: ProviderID) -> URL? {
+        #if os(tvOS)
+        return nil
+        #else
         switch providerID {
         case .geforceNow:
             URL(string: "https://play.geforcenow.com/mall/")
@@ -19,6 +24,7 @@ public enum ProviderWebPortalConfig {
         case .xboxRemote, .playStationRemote, .playStationCloud, .moonlight:
             nil
         }
+        #endif
     }
 
     public static func supportsNativeLaunchInterception(_ providerID: ProviderID) -> Bool {
@@ -41,6 +47,40 @@ public enum ProviderWebPortalConfig {
     }
 }
 
+#if os(tvOS)
+public struct ProviderWebPortalView: View {
+    public enum PortalCommand: Equatable {
+        case reload
+        case goBack
+        case signOutAndReset
+    }
+
+    @Bindable var model: AppViewModel
+    public let providerID: ProviderID
+    public let portalURL: URL
+    public let isFullScreen: Bool
+
+    public init(
+        model: AppViewModel,
+        providerID: ProviderID,
+        portalURL: URL,
+        isFullScreen: Bool = false
+    ) {
+        self.model = model
+        self.providerID = providerID
+        self.portalURL = portalURL
+        self.isFullScreen = isFullScreen
+    }
+
+    public var body: some View {
+        ContentUnavailableView(
+            "Web Portal Unavailable on Apple TV",
+            systemImage: "tv",
+            description: Text("Use Native Library with Code / QR Sign-In or Host Pairing on Apple TV.")
+        )
+    }
+}
+#else
 public struct ProviderWebPortalView: View {
     @Bindable var model: AppViewModel
     public let providerID: ProviderID
@@ -884,3 +924,4 @@ private final class PortalWebCoordinator: NSObject, WKNavigationDelegate, WKUIDe
         """
     }
 }
+#endif

@@ -10,7 +10,17 @@ public final class StreamAudioCoordinator: Sendable {
     private init() {}
 
     public func configureForStreaming(enableMicrophone: Bool) {
-        #if !os(macOS)
+        #if os(tvOS)
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setPreferredIOBufferDuration(0.005)
+            try session.setActive(true)
+            audioLog.info("AVAudioSession active on tvOS playback mode")
+        } catch {
+            audioLog.warning("tvOS AVAudioSession setup failed: \(error.localizedDescription)")
+        }
+        #elseif !os(macOS)
         let session = AVAudioSession.sharedInstance()
         do {
             let category: AVAudioSession.Category = enableMicrophone ? .playAndRecord : .playback

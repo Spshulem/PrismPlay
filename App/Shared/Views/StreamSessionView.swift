@@ -5,17 +5,36 @@ import SwiftUI
 public struct StreamSessionView: View {
     @Bindable var model: AppViewModel
     @State private var topOverlayHeight: CGFloat = 120
+    @State private var controlsVisible = true
+    @State private var lastInteractionTime = Date()
+    @State private var showSoftKeyboardBar = false
+    @State private var softKeyboardDraft = ""
+    @FocusState private var softKeyboardFocused: Bool
 
     public init(model: AppViewModel) {
         self.model = model
+    }
+
+    private var activeQuality: StreamQualityConfig {
+        model.activeEffectiveQuality
+    }
+
+    private var isExternalDisplayOutput: Bool {
+        #if os(iOS)
+        return model.externalDisplay.isOutputtingExternally && model.useExternalDisplayWhenConnected
+        #else
+        return false
+        #endif
     }
 
     public var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            if let renderer = model.renderer {
-                PrismVideoSurface(renderer: renderer, targetFPS: model.qualityConfig.frameRate.rawValue)
+            if isExternalDisplayOutput {
+                externalControllerTrackpadBackdrop
+            } else if let renderer = model.renderer {
+                PrismVideoSurface(renderer: renderer, targetFPS: activeQuality.frameRate.rawValue)
                     .ignoresSafeArea()
             } else {
                 ContentUnavailableView("Metal Renderer Unavailable", systemImage: "exclamationmark.triangle")
@@ -29,12 +48,17 @@ public struct StreamSessionView: View {
             #endif
 
             #if os(iOS)
-            if !model.showVirtualGamepad && !model.isSelfTestActive {
+            if !isExternalDisplayOutput && !model.showVirtualGamepad && !model.isSelfTestActive {
                 TouchTrackpadSurface(inputHub: model.inputHub)
                     .ignoresSafeArea()
             }
             if model.showVirtualGamepad {
-                VirtualGamepadOverlay(inputHub: model.inputHub, topClearance: topOverlayHeight + 12)
+                VirtualGamepadOverlay(
+                    inputHub: model.inputHub,
+                    topClearance: topOverlayHeight + 12,
+                    opacity: activeQuality.controllerProfile.virtualGamepadOpacity,
+                    scale: activeQuality.controllerProfile.virtualGamepadScale
+                )
             }
             #endif
 
@@ -43,44 +67,214 @@ public struct StreamSessionView: View {
             }
 
             VStack {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 12) {
+                if controlsVisible {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 12) {
+                            if model.showTelemetryHUD {
+                                telemetryHUD
+                            }
+                            Spacer(minLength: 8)
+                            #if !os(visionOS)
+                            controlsBar
+                            #endif
+                        }
+                        VStack(alignment: .trailing, spacing: 8) {
+                            #if !os(visionOS)
+                            controlsBar
+                            #endif
+                            if model.showTelemetryHUD {
+                                telemetryHUD
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { newHeight in
+                        if abs(topOverlayHeight - newHeight) > 1 {
+                            topOverlayHeight = newHeight
+                        }
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                } else {
+                    HStack {
                         if model.showTelemetryHUD {
                             telemetryHUD
+                                .padding(.leading, 12)
+                                .padding(.top, 8)
                         }
-                        Spacer(minLength: 8)
-                        #if !os(visionOS)
-                        controlsBar
+                        Spacer()
+                        #if !os(tvOS)
+                        Button {
+                            revealControls()
+                        } label: {
+                            Image(systemName: "ellipsis.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(.white.opacity(0.65))
+                                .padding(10)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Show Stream Controls (L1+R1+Menu)")
+                        .padding(.trailing, 8)
+                        .padding(.top, 6)
                         #endif
                     }
-                    VStack(alignment: .trailing, spacing: 8) {
-                        #if !os(visionOS)
-                        controlsBar
-                        #endif
-                        if model.showTelemetryHUD {
-                            telemetryHUD
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.height
-                } action: { newHeight in
-                    if abs(topOverlayHeight - newHeight) > 1 {
-                        topOverlayHeight = newHeight
-                    }
-                }
+
                 Spacer()
+
+                #if os(iOS) || os(visionOS)
+                if showSoftKeyboardBar {
+                    softKeyboardStrip
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 12)
+                }
+                #endif
             }
         }
         #if os(iOS)
         .statusBarHidden(true)
+        #elseif os(tvOS)
+        .onExitCommand {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                controlsVisible.toggle()
+            }
+            if controlsVisible {
+                lastInteractionTime = Date()
+            }
+        }
         #elseif os(visionOS)
         .ornament(attachmentAnchor: .scene(.bottom)) {
             controlsBar
                 .padding(8)
+        }
+        #endif
+        .onAppear {
+            revealControls()
+            model.inputHub.onOverlayToggleChord = {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    controlsVisible.toggle()
+                }
+                if controlsVisible {
+                    lastInteractionTime = Date()
+                }
+            }
+        }
+        .onDisappear {
+            model.inputHub.onOverlayToggleChord = nil
+        }
+        .task(id: "\(controlsVisible)|\(lastInteractionTime.timeIntervalSinceReferenceDate)|\(activeQuality.controllerProfile.autoHideControlsSeconds)|\(showSoftKeyboardBar)|\(model.isSelfTestActive)") {
+            let delay = activeQuality.controllerProfile.autoHideControlsSeconds
+            guard controlsVisible,
+                  delay > 0,
+                  !showSoftKeyboardBar,
+                  !model.isSelfTestActive,
+                  !isExternalDisplayOutput
+            else { return }
+            #if DEBUG && os(macOS)
+            if ProcessInfo.processInfo.arguments.contains("-qa-capture") { return }
+            #endif
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            if model.registry.activeProvider?.sessionState == .streaming || model.isSelfTestActive {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    controlsVisible = false
+                }
+            }
+        }
+    }
+
+    private func revealControls() {
+        lastInteractionTime = Date()
+        if !controlsVisible {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                controlsVisible = true
+            }
+        }
+    }
+
+    #if os(iOS) || os(visionOS)
+    private var softKeyboardStrip: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "keyboard")
+                .foregroundStyle(.secondary)
+
+            TextField("Type to stream…", text: $softKeyboardDraft)
+                .textFieldStyle(.plain)
+                .foregroundStyle(.white)
+                .focused($softKeyboardFocused)
+                .autocorrectionDisabled()
+                .onSubmit {
+                    if !softKeyboardDraft.isEmpty {
+                        model.inputHub.injectTextInput(softKeyboardDraft)
+                        softKeyboardDraft = ""
+                    }
+                    model.inputHub.injectQuickKey(hidUsageCode: 40)
+                }
+
+            Button("Send") {
+                if !softKeyboardDraft.isEmpty {
+                    model.inputHub.injectTextInput(softKeyboardDraft)
+                    softKeyboardDraft = ""
+                }
+                revealControls()
+            }
+            .prismProminentGlassButton()
+
+            Button {
+                model.inputHub.injectQuickKey(hidUsageCode: 40)
+            } label: {
+                Image(systemName: "return")
+            }
+            .prismSecondaryGlassButton()
+
+            Button {
+                showSoftKeyboardBar = false
+                softKeyboardFocused = false
+                revealControls()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .prismSecondaryGlassButton()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .prismGlassCard(cornerRadius: 16)
+        .onAppear {
+            softKeyboardFocused = true
+        }
+    }
+    #endif
+
+    private var externalControllerTrackpadBackdrop: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Image(systemName: "tv.and.hifispeaker.fill")
+                .font(.system(size: 46))
+                .foregroundStyle(.cyan)
+            Text("Outputting to External Display")
+                .font(.title3.bold())
+                .foregroundStyle(.white)
+            #if os(iOS)
+            if let summary = model.externalDisplay.externalScreenSummary {
+                Text(summary)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            #endif
+            Text("Drag here to move cursor · Tap to click")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if os(iOS)
+        .overlay {
+            if !model.showVirtualGamepad {
+                TouchTrackpadSurface(inputHub: model.inputHub)
+            }
         }
         #endif
     }
@@ -110,7 +304,6 @@ public struct StreamSessionView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .textSelection(.enabled)
 
                 VStack(spacing: 10) {
                     if model.activeStreamProviderID != nil && model.activeStreamItem != nil {
@@ -122,10 +315,10 @@ public struct StreamSessionView: View {
                         }
                         .prismProminentGlassButton()
 
-                        if model.qualityConfig.resolution != .p1080
-                            || model.qualityConfig.frameRate != .fps60
-                            || model.qualityConfig.colorMode != .sdr8Bit
-                            || model.qualityConfig.transportPreference != .webrtc
+                        if activeQuality.resolution != .p1080
+                            || activeQuality.frameRate != .fps60
+                            || activeQuality.colorMode != .sdr8Bit
+                            || activeQuality.transportPreference != .webrtc
                         {
                             Button {
                                 Task { await model.retryActiveStreamSafeProfile() }
@@ -151,7 +344,6 @@ public struct StreamSessionView: View {
         } else if providerState != .streaming {
             VStack(spacing: 14) {
                 ProgressView()
-                    .controlSize(.large)
                     .tint(.white)
 
                 Text(model.activeStreamItem?.title ?? "Starting Stream…")
@@ -163,7 +355,7 @@ public struct StreamSessionView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
 
-                badge("\(model.qualityConfig.effectiveResolutionSummary) · \(model.qualityConfig.frameRate.displayName) · \(model.qualityConfig.effectiveBitDepth)-bit")
+                badge("\(activeQuality.effectiveResolutionSummary) · \(activeQuality.frameRate.displayName) · \(activeQuality.effectiveBitDepth)-bit")
 
                 Button("Cancel", role: .cancel) {
                     Task { await model.stopActiveStream() }
@@ -196,6 +388,7 @@ public struct StreamSessionView: View {
                 badge(m.is10Bit ? "10-bit" : "8-bit")
                 if m.isHDR { badge("HDR10 EDR") }
                 if m.isMetalFXActive { badge("MetalFX") }
+                badge(activeQuality.scalingMode.shortLabel)
                 if m.rttMs > 0 {
                     badge(String(format: "%.1f ms RTT", m.rttMs))
                 }
@@ -214,41 +407,137 @@ public struct StreamSessionView: View {
 
     private var controlsBar: some View {
         PrismGlassGroup(spacing: 8) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button {
-                    model.showTelemetryHUD.toggle()
+                    model.cycleActiveScalingMode()
+                    revealControls()
                 } label: {
-                    Image(systemName: "chart.bar.xaxis")
+                    Image(systemName: activeQuality.scalingMode.sfSymbolName)
                 }
                 .prismSecondaryGlassButton()
-                .help("Toggle Telemetry HUD")
+                .help("Screen Scaling: \(activeQuality.scalingMode.displayName)")
 
-                #if os(macOS) || os(iOS)
+                #if !os(tvOS)
                 Button {
-                    model.inputHub.setPointerLocked(!model.inputHub.isPointerLocked)
+                    model.toggleStreamMicrophone()
+                    revealControls()
                 } label: {
-                    Image(systemName: model.inputHub.isPointerLocked ? "cursorarrow.click.2" : "cursorarrow")
+                    Image(systemName: activeQuality.enableMicrophone ? "mic.fill" : "mic.slash")
                 }
                 .prismSecondaryGlassButton()
-                .help("Toggle Pointer Lock")
+                .help(activeQuality.enableMicrophone ? "Mute Microphone" : "Enable Microphone")
                 #endif
 
+                #if os(iOS) || os(visionOS)
                 Button {
-                    model.triggerHapticTest()
+                    showSoftKeyboardBar.toggle()
+                    revealControls()
                 } label: {
-                    Image(systemName: "iphone.radiowaves.left.and.right")
+                    Image(systemName: "keyboard")
                 }
                 .prismSecondaryGlassButton()
-                .help("Pulse Controller Haptics")
+                .help("On-Screen Keyboard")
+                #endif
 
                 #if os(iOS)
                 Button {
                     model.showVirtualGamepad.toggle()
+                    revealControls()
                 } label: {
                     Image(systemName: "gamecontroller")
                 }
                 .prismSecondaryGlassButton()
+                .help("Toggle Virtual Gamepad")
                 #endif
+
+                Menu {
+                    Button {
+                        model.inputHub.pulseButton(.guide)
+                        revealControls()
+                    } label: {
+                        Label("Send Guide / PS Button", systemImage: "house.circle")
+                    }
+
+                    Button {
+                        model.inputHub.pulseButton(.touchpad)
+                        revealControls()
+                    } label: {
+                        Label("Send Touchpad Click", systemImage: "rectangle.and.hand.point.up.left")
+                    }
+
+                    Button {
+                        model.inputHub.injectQuickKey(hidUsageCode: 41) // Escape
+                        revealControls()
+                    } label: {
+                        Label("Send Esc Key", systemImage: "escape")
+                    }
+
+                    Button {
+                        model.inputHub.injectQuickKey(hidUsageCode: 43, alt: true) // Alt+Tab
+                        revealControls()
+                    } label: {
+                        Label("Send Alt+Tab", systemImage: "rectangle.stack")
+                    }
+
+                    Button {
+                        model.inputHub.injectQuickKey(hidUsageCode: 76, control: true, alt: true) // Ctrl+Alt+Del
+                        revealControls()
+                    } label: {
+                        Label("Send Ctrl+Alt+Del", systemImage: "shield.lefthalf.filled")
+                    }
+
+                    Divider()
+
+                    Button {
+                        model.showTelemetryHUD.toggle()
+                        revealControls()
+                    } label: {
+                        Label(model.showTelemetryHUD ? "Hide Telemetry HUD" : "Show Telemetry HUD", systemImage: "chart.bar.xaxis")
+                    }
+
+                    #if os(macOS) || os(iOS)
+                    Button {
+                        model.inputHub.setPointerLocked(!model.inputHub.isPointerLocked)
+                        revealControls()
+                    } label: {
+                        Label(model.inputHub.isPointerLocked ? "Release Pointer Lock" : "Lock Pointer", systemImage: "cursorarrow.click.2")
+                    }
+                    #endif
+
+                    Button {
+                        model.triggerHapticTest()
+                        revealControls()
+                    } label: {
+                        Label("Pulse Controller Haptics", systemImage: "iphone.radiowaves.left.and.right")
+                    }
+
+                    #if os(iOS)
+                    if model.externalDisplay.hasExternalDisplay {
+                        Button {
+                            model.useExternalDisplayWhenConnected.toggle()
+                            revealControls()
+                        } label: {
+                            Label(
+                                model.useExternalDisplayWhenConnected ? "Mirror to Phone Screen" : "Send Video to External Display",
+                                systemImage: "tv"
+                            )
+                        }
+                    }
+                    #endif
+
+                    if model.activeStreamProviderID == .playStationRemote {
+                        Divider()
+                        Button(role: .destructive) {
+                            Task { await model.stopActiveStream(putPlayStationInRestMode: true) }
+                        } label: {
+                            Label("Disconnect & Rest PS5", systemImage: "moon.zzz.fill")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .prismSecondaryGlassButton()
+                .help("Quick Actions")
 
                 Button("Disconnect", role: .destructive) {
                     Task { await model.stopActiveStream() }

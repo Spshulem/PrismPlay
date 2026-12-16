@@ -1,23 +1,34 @@
+#if !os(tvOS)
 import PrismCore
 import SwiftUI
 
 public struct VirtualGamepadOverlay: View {
     public let inputHub: UnifiedInputHub
     public var topClearance: CGFloat?
+    public var opacity: Double
+    public var scale: Double
     @State private var state = GamepadInputState()
 
-    public init(inputHub: UnifiedInputHub, topClearance: CGFloat? = nil) {
+    public init(
+        inputHub: UnifiedInputHub,
+        topClearance: CGFloat? = nil,
+        opacity: Double = 0.72,
+        scale: Double = 1.0
+    ) {
         self.inputHub = inputHub
         self.topClearance = topClearance
+        self.opacity = opacity
+        self.scale = scale
     }
 
     public var body: some View {
         GeometryReader { geo in
             let isNarrow = geo.size.width < 520
-            let stickRadius: CGFloat = isNarrow ? 36 : 46
-            let padButtonSize: CGFloat = isNarrow ? 28 : 34
-            let faceButtonSize: CGFloat = isNarrow ? 32 : 38
-            let spacing: CGFloat = isNarrow ? 16 : 24
+            let s = CGFloat(min(max(scale, 0.75), 1.35))
+            let stickRadius: CGFloat = (isNarrow ? 36 : 46) * s
+            let padButtonSize: CGFloat = (isNarrow ? 28 : 34) * s
+            let faceButtonSize: CGFloat = (isNarrow ? 32 : 38) * s
+            let spacing: CGFloat = (isNarrow ? 16 : 24) * s
             let topPadding = max(topClearance ?? (isNarrow ? 132 : 76), 16)
 
             VStack(spacing: 0) {
@@ -27,6 +38,9 @@ public struct VirtualGamepadOverlay: View {
                     Spacer(minLength: 2)
                     buttonPill("View", flag: .back, isNarrow: isNarrow)
                     buttonPill("Guide", flag: .guide, isNarrow: isNarrow)
+                    if !isNarrow {
+                        buttonPill("Pad", flag: .touchpad, isNarrow: isNarrow)
+                    }
                     buttonPill("Menu", flag: .start, isNarrow: isNarrow)
                     Spacer(minLength: 2)
                     triggerButton("RT", isLeft: false, isNarrow: isNarrow)
@@ -63,6 +77,7 @@ public struct VirtualGamepadOverlay: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .foregroundStyle(.white)
+            .opacity(min(max(opacity, 0.25), 1.0))
         }
         .allowsHitTesting(true)
     }
@@ -200,3 +215,4 @@ private struct VirtualThumbstick: View {
         )
     }
 }
+#endif

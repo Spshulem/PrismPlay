@@ -24,7 +24,9 @@ public struct SettingsView: View {
             disclaimersSection
             licensesSection
         }
+        #if !os(tvOS)
         .formStyle(.grouped)
+        #endif
         .navigationTitle("Settings & About")
         .task {
             if !model.tipJar.hasLoadedProducts {
@@ -118,12 +120,21 @@ public struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
     private func externalLinkRow(
         title: String,
         subtitle: String,
         systemImage: String,
         destination: URL
     ) -> some View {
+        #if os(tvOS)
+        VStack(alignment: .leading, spacing: 2) {
+            Label(title, systemImage: systemImage)
+            Text(destination.absoluteString)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        #else
         Link(destination: destination) {
             HStack(spacing: 12) {
                 Image(systemName: systemImage)
@@ -148,6 +159,7 @@ public struct SettingsView: View {
             }
             .contentShape(Rectangle())
         }
+        #endif
     }
 
     // MARK: - Tip Jar (StoreKit 2)
@@ -500,7 +512,9 @@ private struct OpenSourceLicensesView: View {
             Text(noticesText)
                 .font(.caption.monospaced())
                 .frame(maxWidth: .infinity, alignment: .leading)
+                #if !os(tvOS)
                 .textSelection(.enabled)
+                #endif
                 .padding()
         }
         .navigationTitle("Open-Source Licenses")

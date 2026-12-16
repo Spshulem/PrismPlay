@@ -61,6 +61,31 @@ struct PrismCoreTests {
         #expect(decoded.resolution == .uhd4K)
         #expect(decoded.maxBitrateMbps == 60)
         #expect(decoded.transportPreference == .auto)
+        #expect(decoded.scalingMode == .fit)
+        #expect(decoded.pictureTuning.isDefault)
+        #expect(decoded.controllerProfile.autoHideControlsSeconds == 4.0)
+    }
+
+    @Test("Ultrawide resolutions, scaling mode cycling, and picture/controller clamping")
+    func ultrawideScalingAndProfiles() {
+        #expect(StreamResolution.uw1080.wireResolutionString == "2560x1080")
+        #expect(StreamResolution.uw1440.wireResolutionString == "3440x1440")
+        #expect(StreamResolution.wqxga1610.wireResolutionString == "2560x1600")
+        #expect(StreamScalingMode.fit.next == .fill)
+        #expect(StreamScalingMode.fill.next == .stretch)
+        #expect(StreamScalingMode.stretch.next == .fit)
+
+        let tuning = PictureTuningConfig(sharpness: 5.0, vibrance: 10.0, brightness: -2.0, contrast: 9.0)
+        #expect(tuning.sharpness == 1.0)
+        #expect(tuning.vibrance == 1.6)
+        #expect(tuning.brightness == -0.25)
+        #expect(tuning.contrast == 1.4)
+        #expect(!tuning.isDefault)
+
+        let profile = ControllerProfileConfig(swapNintendoFaceButtons: true, leftStickDeadzone: 0.99, virtualGamepadOpacity: 0.05)
+        #expect(profile.swapNintendoFaceButtons == true)
+        #expect(profile.leftStickDeadzone == 0.45)
+        #expect(profile.virtualGamepadOpacity == 0.25)
     }
 
     @Test("ManualHostEntry round-trips via Codable")

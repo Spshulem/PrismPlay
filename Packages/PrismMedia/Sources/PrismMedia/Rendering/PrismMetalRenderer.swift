@@ -167,8 +167,26 @@ private final class UncheckedBox<T>: @unchecked Sendable {
 private struct YUVUniforms {
     var matrix: simd_float3x3
     var offset: SIMD3<Float>
+    var uvScale: SIMD2<Float>
+    var uvOffset: SIMD2<Float>
+    var texelSize: SIMD2<Float>
     var transferMode: Int32
     var edrHeadroom: Float
+    var sharpness: Float
+    var vibrance: Float
+    var brightness: Float
+    var contrast: Float
+}
+
+private struct RGBUniforms {
+    var uvScale: SIMD2<Float>
+    var uvOffset: SIMD2<Float>
+    var texelSize: SIMD2<Float>
+    var sharpness: Float
+    var vibrance: Float
+    var brightness: Float
+    var contrast: Float
+    var pad: SIMD2<Float> = .zero
 }
 
 private struct SelfTestUniforms {
@@ -265,13 +283,21 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         metalLayer.pixelFormat = .rgba16Float
         metalLayer.framebufferOnly = false
         metalLayer.presentsWithTransaction = false
-        #if !os(visionOS)
+        #if !os(visionOS) && !os(tvOS)
         metalLayer.wantsExtendedDynamicRangeContent = true
         #endif
         if let edrSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) {
             metalLayer.colorspace = edrSpace
         }
         layerLock.withLock { $0 = UncheckedBox(metalLayer) }
+    }
+
+    public func detach(metalLayer: CAMetalLayer) {
+        layerLock.withLock { current in
+            if current?.value === metalLayer {
+                current = nil
+            }
+        }
     }
 
     public func configure(quality: StreamQualityConfig) {
@@ -418,7 +444,14 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         let actualIs10Bit = PrismVideoPixelFormat.isDirectMetalBiPlanar10Bit(renderedFormat)
         let srcW = CVPixelBufferGetWidth(pixelBuffer)
         let srcH = CVPixelBufferGetHeight(pixelBuffer)
-        let viewport = Self.aspectFitViewport(sourceWidth: srcW, sourceHeight: srcH, drawableSize: drawableSize)
+        let quality = configLock.withLock { $0 }
+        let layout = Self.computeViewportAndUV(
+            sourceWidth: srcW,
+            sourceHeight: srcH,
+            drawableSize: drawableSize,
+            scalingMode: quality.scalingMode
+        )
+        let viewport = layout.viewport
 
         if planeCount >= 2 {
             let lumaW = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
@@ -441,7 +474,6 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             let chromaTex = CVMetalTextureGetTexture(cvChroma)
             else { return (false, actualIs10Bit, srcW, srcH) }
 
-            let quality = configLock.withLock { $0 }
             let targetW = max(2, Int(viewport.width.rounded()))
             let targetH = max(2, Int(viewport.height.rounded()))
 
@@ -461,7 +493,18 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 rp.colorAttachments[0].loadAction = .dontCare
                 rp.colorAttachments[0].storeAction = .store
                 if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: rp) {
-                    encodeYUVDraw(encoder: enc, luma: lumaTex, chroma: chromaTex, pixelBuffer: pixelBuffer, frame: frame, edrHeadroom: edrHeadroom)
+                    encodeYUVDraw(
+                        encoder: enc,
+                        luma: lumaTex,
+                        chroma: chromaTex,
+                        pixelBuffer: pixelBuffer,
+                        frame: frame,
+                        edrHeadroom: edrHeadroom,
+                        uvScale: SIMD2<Float>(1, 1),
+                        uvOffset: .zero,
+                        texelSize: .zero,
+                        tuning: PictureTuningConfig()
+                    )
                     enc.endEncoding()
                 }
                 scaler.colorTexture = intermediate
@@ -475,8 +518,16 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 blitRP.colorAttachments[0].storeAction = .store
                 if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: blitRP) {
                     enc.setViewport(viewport)
+                    var rgbUniforms = makeRGBUniforms(
+                        texWidth: targetW,
+                        texHeight: targetH,
+                        uvScale: layout.uvScale,
+                        uvOffset: layout.uvOffset,
+                        tuning: quality.pictureTuning
+                    )
                     enc.setRenderPipelineState(rgbPipeline)
                     enc.setFragmentTexture(upscaled, index: 0)
+                    enc.setFragmentBytes(&rgbUniforms, length: MemoryLayout<RGBUniforms>.stride, index: 0)
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                     enc.endEncoding()
                 }
@@ -493,7 +544,18 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 return (false, actualIs10Bit, srcW, srcH)
             }
             enc.setViewport(viewport)
-            encodeYUVDraw(encoder: enc, luma: lumaTex, chroma: chromaTex, pixelBuffer: pixelBuffer, frame: frame, edrHeadroom: edrHeadroom)
+            encodeYUVDraw(
+                encoder: enc,
+                luma: lumaTex,
+                chroma: chromaTex,
+                pixelBuffer: pixelBuffer,
+                frame: frame,
+                edrHeadroom: edrHeadroom,
+                uvScale: layout.uvScale,
+                uvOffset: layout.uvOffset,
+                texelSize: SIMD2<Float>(1.0 / Float(max(srcW, 1)), 1.0 / Float(max(srcH, 1))),
+                tuning: quality.pictureTuning
+            )
             enc.endEncoding()
             return (false, actualIs10Bit, srcW, srcH)
         } else {
@@ -515,11 +577,57 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 return (false, false, w, h)
             }
             enc.setViewport(viewport)
+            var rgbUniforms = makeRGBUniforms(
+                texWidth: w,
+                texHeight: h,
+                uvScale: layout.uvScale,
+                uvOffset: layout.uvOffset,
+                tuning: quality.pictureTuning
+            )
             enc.setRenderPipelineState(rgbPipeline)
             enc.setFragmentTexture(tex, index: 0)
+            enc.setFragmentBytes(&rgbUniforms, length: MemoryLayout<RGBUniforms>.stride, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
             return (false, false, w, h)
+        }
+    }
+
+    private static func computeViewportAndUV(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        drawableSize: CGSize,
+        scalingMode: StreamScalingMode
+    ) -> (viewport: MTLViewport, uvScale: SIMD2<Float>, uvOffset: SIMD2<Float>) {
+        let dw = max(Double(drawableSize.width), 2.0)
+        let dh = max(Double(drawableSize.height), 2.0)
+        let fullViewport = MTLViewport(originX: 0, originY: 0, width: dw, height: dh, znear: 0, zfar: 1)
+        guard sourceWidth > 0, sourceHeight > 0 else {
+            return (fullViewport, SIMD2<Float>(1, 1), .zero)
+        }
+
+        switch scalingMode {
+        case .stretch:
+            return (fullViewport, SIMD2<Float>(1, 1), .zero)
+        case .fill:
+            let srcAspect = Double(sourceWidth) / Double(sourceHeight)
+            let dstAspect = dw / dh
+            if abs(srcAspect - dstAspect) < 0.001 {
+                return (fullViewport, SIMD2<Float>(1, 1), .zero)
+            }
+            if srcAspect > dstAspect {
+                let scaleX = Float(dstAspect / srcAspect)
+                return (fullViewport, SIMD2<Float>(scaleX, 1), SIMD2<Float>((1 - scaleX) * 0.5, 0))
+            } else {
+                let scaleY = Float(srcAspect / dstAspect)
+                return (fullViewport, SIMD2<Float>(1, scaleY), SIMD2<Float>(0, (1 - scaleY) * 0.5))
+            }
+        case .fit:
+            return (
+                aspectFitViewport(sourceWidth: sourceWidth, sourceHeight: sourceHeight, drawableSize: drawableSize),
+                SIMD2<Float>(1, 1),
+                .zero
+            )
         }
     }
 
@@ -550,19 +658,49 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         )
     }
 
+    private func makeRGBUniforms(
+        texWidth: Int,
+        texHeight: Int,
+        uvScale: SIMD2<Float>,
+        uvOffset: SIMD2<Float>,
+        tuning: PictureTuningConfig
+    ) -> RGBUniforms {
+        RGBUniforms(
+            uvScale: uvScale,
+            uvOffset: uvOffset,
+            texelSize: SIMD2<Float>(1.0 / Float(max(texWidth, 1)), 1.0 / Float(max(texHeight, 1))),
+            sharpness: Float(tuning.sharpness),
+            vibrance: Float(tuning.vibrance),
+            brightness: Float(tuning.brightness),
+            contrast: Float(tuning.contrast)
+        )
+    }
+
     private func encodeYUVDraw(
         encoder: MTLRenderCommandEncoder,
         luma: MTLTexture,
         chroma: MTLTexture,
         pixelBuffer: CVPixelBuffer,
         frame: DecodedPixelFrame,
-        edrHeadroom: Double
+        edrHeadroom: Double,
+        uvScale: SIMD2<Float>,
+        uvOffset: SIMD2<Float>,
+        texelSize: SIMD2<Float>,
+        tuning: PictureTuningConfig
     ) {
         encoder.setRenderPipelineState(yuvPipeline)
         encoder.setFragmentTexture(luma, index: 0)
         encoder.setFragmentTexture(chroma, index: 1)
 
-        var uniforms = makeYUVUniforms(pixelBuffer: pixelBuffer, frame: frame, edrHeadroom: edrHeadroom)
+        var uniforms = makeYUVUniforms(
+            pixelBuffer: pixelBuffer,
+            frame: frame,
+            edrHeadroom: edrHeadroom,
+            uvScale: uvScale,
+            uvOffset: uvOffset,
+            texelSize: texelSize,
+            tuning: tuning
+        )
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<YUVUniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     }
@@ -570,7 +708,11 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
     private func makeYUVUniforms(
         pixelBuffer: CVPixelBuffer,
         frame: DecodedPixelFrame,
-        edrHeadroom: Double
+        edrHeadroom: Double,
+        uvScale: SIMD2<Float>,
+        uvOffset: SIMD2<Float>,
+        texelSize: SIMD2<Float>,
+        tuning: PictureTuningConfig
     ) -> YUVUniforms {
         let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
         let is10Bit = PrismVideoPixelFormat.isDirectMetalBiPlanar10Bit(fmt)
@@ -623,8 +765,15 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         return YUVUniforms(
             matrix: matrix,
             offset: SIMD3<Float>(yOffset, cOffset, cOffset),
+            uvScale: uvScale,
+            uvOffset: uvOffset,
+            texelSize: texelSize,
             transferMode: transferMode,
-            edrHeadroom: Float(max(edrHeadroom, 1.0))
+            edrHeadroom: Float(max(edrHeadroom, 1.0)),
+            sharpness: Float(tuning.sharpness),
+            vibrance: Float(tuning.vibrance),
+            brightness: Float(tuning.brightness),
+            contrast: Float(tuning.contrast)
         )
     }
 

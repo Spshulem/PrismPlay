@@ -398,6 +398,14 @@ public final class PSSceRudpChannel: @unchecked Sendable {
         }
     }
 
+    public func sendStandby() {
+        sendCtrlMessage(
+            type: PSCtrlChannel.MessageType.goToRest.rawValue,
+            payload: Data(),
+            encrypted: true
+        )
+    }
+
     public func close() {
         let shouldClose = stateLock.withLock { st -> Bool in
             if st.closed { return false }

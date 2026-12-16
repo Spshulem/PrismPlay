@@ -14,8 +14,14 @@ struct PrismPlayApp: App {
 
     var body: some Scene {
         WindowGroup {
-            MainShellView(model: model)
-                .task {
+            Group {
+                #if os(tvOS)
+                TVMainShellView(model: model)
+                #else
+                MainShellView(model: model)
+                #endif
+            }
+            .task {
                     await model.bootstrap()
                     #if DEBUG
                     applyQALaunchArgumentsIfPresent()

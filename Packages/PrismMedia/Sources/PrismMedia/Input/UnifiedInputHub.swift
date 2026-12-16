@@ -17,6 +17,8 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
     public private(set) var latestState = GamepadInputState()
     public private(set) var isPointerLocked = false
     public private(set) var hapticsEnabled = true
+    public var controllerProfile = ControllerProfileConfig()
+    public var onOverlayToggleChord: (@MainActor () -> Void)?
 
     public nonisolated var connectedGamepadCount: Int {
         stateLock.withLock { $0.controllerCount }
@@ -39,6 +41,7 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
     private var pollTimer: Timer?
     private var lastEmittedStates: [Int: GamepadInputState] = [:]
     private var lastEmitTimes: [Int: TimeInterval] = [:]
+    private var overlayChordHeld = false
 
     public init() {
         startObservingDevices()
@@ -86,6 +89,107 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
 
     public func injectKeyboardEvent(_ event: KeyboardInputEvent) {
         emitKeyboardEvent(event)
+    }
+
+    public func pulseButton(_ button: GamepadButtonMask) {
+        let base = latestState
+        var pressed = base
+        pressed.buttons.insert(button)
+        emitGamepadState(pressed)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(90))
+            guard let self else { return }
+            var released = self.latestState
+            released.buttons.remove(button)
+            self.emitGamepadState(released)
+        }
+    }
+
+    public func injectQuickKey(
+        hidUsageCode: UInt16,
+        shift: Bool = false,
+        control: Bool = false,
+        alt: Bool = false,
+        command: Bool = false
+    ) {
+        emitKeyboardEvent(KeyboardInputEvent(
+            hidUsageCode: hidUsageCode,
+            isDown: true,
+            shift: shift,
+            control: control,
+            alt: alt,
+            command: command
+        ))
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(45))
+            self?.emitKeyboardEvent(KeyboardInputEvent(
+                hidUsageCode: hidUsageCode,
+                isDown: false,
+                shift: shift,
+                control: control,
+                alt: alt,
+                command: command
+            ))
+        }
+    }
+
+    public func injectTextInput(_ text: String) {
+        for scalar in text.unicodeScalars {
+            guard let mapping = Self.hidMapping(for: scalar) else { continue }
+            injectQuickKey(hidUsageCode: mapping.usage, shift: mapping.shift)
+        }
+    }
+
+    private static func hidMapping(for scalar: UnicodeScalar) -> (usage: UInt16, shift: Bool)? {
+        let v = scalar.value
+        if v >= 97 && v <= 122 {
+            return (UInt16(4 + (v - 97)), false)
+        }
+        if v >= 65 && v <= 90 {
+            return (UInt16(4 + (v - 65)), true)
+        }
+        if v >= 49 && v <= 57 {
+            return (UInt16(30 + (v - 49)), false)
+        }
+        switch scalar {
+        case "0": return (39, false)
+        case "\n", "\r": return (40, false)
+        case "\t": return (43, false)
+        case " ": return (44, false)
+        case "-": return (45, false)
+        case "_": return (45, true)
+        case "=": return (46, false)
+        case "+": return (46, true)
+        case "[": return (47, false)
+        case "{": return (47, true)
+        case "]": return (48, false)
+        case "}": return (48, true)
+        case "\\": return (49, false)
+        case "|": return (49, true)
+        case ";": return (51, false)
+        case ":": return (51, true)
+        case "'": return (52, false)
+        case "\"": return (52, true)
+        case "`": return (53, false)
+        case "~": return (53, true)
+        case ",": return (54, false)
+        case "<": return (54, true)
+        case ".": return (55, false)
+        case ">": return (55, true)
+        case "/": return (56, false)
+        case "?": return (56, true)
+        case "!": return (30, true)
+        case "@": return (31, true)
+        case "#": return (32, true)
+        case "$": return (33, true)
+        case "%": return (34, true)
+        case "^": return (35, true)
+        case "&": return (36, true)
+        case "*": return (37, true)
+        case "(": return (38, true)
+        case ")": return (39, true)
+        default: return nil
+        }
     }
 
     public nonisolated func addGamepadHandler(_ handler: @escaping @Sendable (GamepadInputState) -> Void) -> UUID {
@@ -156,6 +260,11 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
             controller.vendorName ?? controller.productCategory
         }
         stateLock.withLock { $0.controllerCount = connectedControllers.count }
+        for controller in connectedControllers {
+            if let motion = controller.motion, motion.sensorsRequireManualActivation && !motion.sensorsActive {
+                motion.sensorsActive = true
+            }
+        }
         if connectedControllers.isEmpty {
             lastEmittedStates.removeAll()
             lastEmitTimes.removeAll()
@@ -227,6 +336,13 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
             let state = snapshot(controller: controller, index: idx)
             if idx == 0 {
                 latestState = state
+                let chordPressed = state.buttons.contains([.leftShoulder, .rightShoulder, .start])
+                if chordPressed && !overlayChordHeld {
+                    overlayChordHeld = true
+                    onOverlayToggleChord?()
+                } else if !chordPressed {
+                    overlayChordHeld = false
+                }
             }
             let changed = lastEmittedStates[idx] != state
             let dueKeepalive = (now - (lastEmitTimes[idx] ?? 0)) >= 0.10
@@ -254,24 +370,96 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
         if pad.leftShoulder.isPressed { buttons.insert(.leftShoulder) }
         if pad.rightShoulder.isPressed { buttons.insert(.rightShoulder) }
         if pad.buttonHome?.isPressed == true { buttons.insert(.guide) }
-        if pad.buttonA.isPressed { buttons.insert(.south) }
-        if pad.buttonB.isPressed { buttons.insert(.east) }
-        if pad.buttonX.isPressed { buttons.insert(.west) }
-        if pad.buttonY.isPressed { buttons.insert(.north) }
 
-        let (lx, ly) = Self.applyRadialDeadzone(x: pad.leftThumbstick.xAxis.value, y: pad.leftThumbstick.yAxis.value)
-        let (rx, ry) = Self.applyRadialDeadzone(x: pad.rightThumbstick.xAxis.value, y: pad.rightThumbstick.yAxis.value)
+        if controllerProfile.swapNintendoFaceButtons {
+            if pad.buttonA.isPressed { buttons.insert(.east) }
+            if pad.buttonB.isPressed { buttons.insert(.south) }
+            if pad.buttonX.isPressed { buttons.insert(.north) }
+            if pad.buttonY.isPressed { buttons.insert(.west) }
+        } else {
+            if pad.buttonA.isPressed { buttons.insert(.south) }
+            if pad.buttonB.isPressed { buttons.insert(.east) }
+            if pad.buttonX.isPressed { buttons.insert(.west) }
+            if pad.buttonY.isPressed { buttons.insert(.north) }
+        }
+
+        var tpX: Float = 0
+        var tpY: Float = 0
+        var tpActive = false
+        if let dualSense = pad as? GCDualSenseGamepad {
+            if dualSense.touchpadButton.isPressed { buttons.insert(.touchpad) }
+            tpX = dualSense.touchpadPrimary.xAxis.value
+            tpY = dualSense.touchpadPrimary.yAxis.value
+            tpActive = abs(tpX) > 0.001 || abs(tpY) > 0.001 || dualSense.touchpadButton.isPressed
+        } else if let dualShock = pad as? GCDualShockGamepad {
+            if dualShock.touchpadButton.isPressed { buttons.insert(.touchpad) }
+        }
+
+        let (lx, ly) = Self.applyRadialDeadzone(
+            x: pad.leftThumbstick.xAxis.value,
+            y: pad.leftThumbstick.yAxis.value,
+            deadzone: controllerProfile.leftStickDeadzone
+        )
+        var (rx, ry) = Self.applyRadialDeadzone(
+            x: pad.rightThumbstick.xAxis.value,
+            y: pad.rightThumbstick.yAxis.value,
+            deadzone: controllerProfile.rightStickDeadzone
+        )
+
+        let lt = pad.leftTrigger.value >= controllerProfile.triggerThreshold ? pad.leftTrigger.value : 0
+        let rt = pad.rightTrigger.value >= controllerProfile.triggerThreshold ? pad.rightTrigger.value : 0
+
+        var gx: Float = 0, gy: Float = 0, gz: Float = 0
+        var ax: Float = 0, ay: Float = 1, az: Float = 0
+        var qx: Float = 0, qy: Float = 0, qz: Float = 0, qw: Float = 1
+        var hasMotion = false
+
+        if controllerProfile.enableGyroMotion, let motion = controller.motion {
+            hasMotion = true
+            gx = Float(motion.rotationRate.x)
+            gy = Float(motion.rotationRate.y)
+            gz = Float(motion.rotationRate.z)
+            ax = Float(motion.gravity.x + motion.userAcceleration.x)
+            ay = Float(motion.gravity.y + motion.userAcceleration.y)
+            az = Float(motion.gravity.z + motion.userAcceleration.z)
+            if motion.hasAttitude {
+                qx = Float(motion.attitude.x)
+                qy = Float(motion.attitude.y)
+                qz = Float(motion.attitude.z)
+                qw = Float(motion.attitude.w)
+            }
+            if controllerProfile.enableGyroAimingToRightStick && lt > 0.25 {
+                let scale = controllerProfile.gyroSensitivity * 0.22
+                rx = max(-1, min(1, rx - gz * scale))
+                ry = max(-1, min(1, ry + gx * scale))
+            }
+        }
+
         let isSony = pad is GCDualSenseGamepad || pad is GCDualShockGamepad
         return GamepadInputState(
             controllerIndex: index,
             buttons: buttons,
-            leftTrigger: pad.leftTrigger.value,
-            rightTrigger: pad.rightTrigger.value,
+            leftTrigger: lt,
+            rightTrigger: rt,
             leftStickX: lx,
             leftStickY: ly,
             rightStickX: rx,
             rightStickY: ry,
-            isSonyController: isSony
+            isSonyController: isSony,
+            gyroX: gx,
+            gyroY: gy,
+            gyroZ: gz,
+            accelX: ax,
+            accelY: ay,
+            accelZ: az,
+            quatX: qx,
+            quatY: qy,
+            quatZ: qz,
+            quatW: qw,
+            hasMotionData: hasMotion,
+            touchpadX: tpX,
+            touchpadY: tpY,
+            touchpadActive: tpActive
         )
     }
 

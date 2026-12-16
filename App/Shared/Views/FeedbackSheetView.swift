@@ -43,7 +43,7 @@ public struct FeedbackSheetView: View {
                 }
             }
             .navigationTitle("Send Feedback")
-            #if !os(macOS)
+            #if os(iOS) || os(visionOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
@@ -103,6 +103,14 @@ public struct FeedbackSheetView: View {
             }
 
             Section {
+                #if os(tvOS)
+                TextField(
+                    "Tell us what happened, which game or console you used, or what you'd love to see next…",
+                    text: $message,
+                    axis: .vertical
+                )
+                .lineLimit(3 ... 8)
+                #else
                 ZStack(alignment: .topLeading) {
                     if message.isEmpty {
                         Text("Tell us what happened, which game or console you used, or what you'd love to see next…")
@@ -116,6 +124,7 @@ public struct FeedbackSheetView: View {
                         .frame(minHeight: 130)
                         .scrollContentBackground(.hidden)
                 }
+                #endif
             } header: {
                 Text("Your Feedback")
             } footer: {
@@ -134,7 +143,7 @@ public struct FeedbackSheetView: View {
 
             Section {
                 TextField("Name (optional)", text: $reporterName)
-                    #if !os(macOS)
+                    #if os(iOS) || os(visionOS)
                     .textContentType(.name)
                     #endif
                     .onChange(of: reporterName) { _, newValue in
@@ -142,7 +151,7 @@ public struct FeedbackSheetView: View {
                     }
 
                 TextField("Email (optional)", text: $contactEmail)
-                    #if !os(macOS)
+                    #if os(iOS) || os(visionOS)
                     .textInputAutocapitalization(.never)
                     .keyboardType(.emailAddress)
                     .textContentType(.emailAddress)
@@ -204,7 +213,9 @@ public struct FeedbackSheetView: View {
                 .disabled(!canSubmit)
             }
         }
+        #if !os(tvOS)
         .formStyle(.grouped)
+        #endif
     }
 
     private func confirmationView(for result: FeedbackSubmitResult) -> some View {

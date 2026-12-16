@@ -1,6 +1,8 @@
 import PrismCore
 import SwiftUI
+#if !os(tvOS)
 import WebKit
+#endif
 
 public struct PrismWebAuthRequest: Identifiable {
     public let id = UUID()
@@ -22,6 +24,23 @@ public struct PrismWebAuthRequest: Identifiable {
     }
 }
 
+#if os(tvOS)
+public struct PrismWebAuthSheet: View {
+    public let request: PrismWebAuthRequest
+
+    public init(request: PrismWebAuthRequest) {
+        self.request = request
+    }
+
+    public var body: some View {
+        ContentUnavailableView(
+            "Web Sign-In Unavailable on Apple TV",
+            systemImage: "qrcode",
+            description: Text("Use Code / QR sign-in on Apple TV.")
+        )
+    }
+}
+#else
 public struct PrismWebAuthSheet: View {
     public let request: PrismWebAuthRequest
     @State private var isLoading = true
@@ -214,3 +233,4 @@ private final class PrismWebAuthCoordinator: NSObject, WKNavigationDelegate, WKU
         return nil
     }
 }
+#endif

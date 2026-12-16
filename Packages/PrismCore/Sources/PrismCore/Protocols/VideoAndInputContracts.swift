@@ -60,6 +60,7 @@ public struct GamepadButtonMask: OptionSet, Hashable, Sendable {
     public static let leftShoulder = GamepadButtonMask(rawValue: 0x0100)
     public static let rightShoulder = GamepadButtonMask(rawValue: 0x0200)
     public static let guide = GamepadButtonMask(rawValue: 0x0400)
+    public static let touchpad = GamepadButtonMask(rawValue: 0x0800)
     public static let south = GamepadButtonMask(rawValue: 0x1000)
     public static let east = GamepadButtonMask(rawValue: 0x2000)
     public static let west = GamepadButtonMask(rawValue: 0x4000)
@@ -76,6 +77,20 @@ public struct GamepadInputState: Equatable, Sendable {
     public var rightStickX: Float
     public var rightStickY: Float
     public var isSonyController: Bool
+    public var gyroX: Float
+    public var gyroY: Float
+    public var gyroZ: Float
+    public var accelX: Float
+    public var accelY: Float
+    public var accelZ: Float
+    public var quatX: Float
+    public var quatY: Float
+    public var quatZ: Float
+    public var quatW: Float
+    public var hasMotionData: Bool
+    public var touchpadX: Float
+    public var touchpadY: Float
+    public var touchpadActive: Bool
 
     public init(
         controllerIndex: Int = 0,
@@ -86,7 +101,21 @@ public struct GamepadInputState: Equatable, Sendable {
         leftStickY: Float = 0,
         rightStickX: Float = 0,
         rightStickY: Float = 0,
-        isSonyController: Bool = false
+        isSonyController: Bool = false,
+        gyroX: Float = 0,
+        gyroY: Float = 0,
+        gyroZ: Float = 0,
+        accelX: Float = 0,
+        accelY: Float = 1,
+        accelZ: Float = 0,
+        quatX: Float = 0,
+        quatY: Float = 0,
+        quatZ: Float = 0,
+        quatW: Float = 1,
+        hasMotionData: Bool = false,
+        touchpadX: Float = 0,
+        touchpadY: Float = 0,
+        touchpadActive: Bool = false
     ) {
         self.controllerIndex = controllerIndex
         self.buttons = buttons
@@ -97,6 +126,20 @@ public struct GamepadInputState: Equatable, Sendable {
         self.rightStickX = rightStickX
         self.rightStickY = rightStickY
         self.isSonyController = isSonyController
+        self.gyroX = gyroX
+        self.gyroY = gyroY
+        self.gyroZ = gyroZ
+        self.accelX = accelX
+        self.accelY = accelY
+        self.accelZ = accelZ
+        self.quatX = quatX
+        self.quatY = quatY
+        self.quatZ = quatZ
+        self.quatW = quatW
+        self.hasMotionData = hasMotionData
+        self.touchpadX = touchpadX
+        self.touchpadY = touchpadY
+        self.touchpadActive = touchpadActive
     }
 }
 

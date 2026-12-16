@@ -516,15 +516,28 @@ public enum PSFeedbackEncoder {
     public static func encodeState(from state: GamepadInputState) -> Data {
         var out = [UInt8](repeating: 0, count: stateSize)
         out[0] = 0xA0
-        writeScaledLE(&out, offset: 0x01, value: 0, range: gyroRange)
-        writeScaledLE(&out, offset: 0x03, value: 0, range: gyroRange)
-        writeScaledLE(&out, offset: 0x05, value: 0, range: gyroRange)
-        writeScaledLE(&out, offset: 0x07, value: 0, range: accelRange)
-        writeScaledLE(&out, offset: 0x09, value: 1, range: accelRange)
-        writeScaledLE(&out, offset: 0x0B, value: 0, range: accelRange)
-        let qBits = compressQuaternion(x: 0, y: 0, z: 0, w: 1).littleEndian
-        withUnsafeBytes(of: qBits) { raw in
-            for i in 0 ..< 4 { out[0x0D + i] = raw[i] }
+        if state.hasMotionData {
+            writeScaledLE(&out, offset: 0x01, value: state.gyroX, range: gyroRange)
+            writeScaledLE(&out, offset: 0x03, value: state.gyroY, range: gyroRange)
+            writeScaledLE(&out, offset: 0x05, value: state.gyroZ, range: gyroRange)
+            writeScaledLE(&out, offset: 0x07, value: state.accelX, range: accelRange)
+            writeScaledLE(&out, offset: 0x09, value: state.accelY, range: accelRange)
+            writeScaledLE(&out, offset: 0x0B, value: state.accelZ, range: accelRange)
+            let qBits = compressQuaternion(x: state.quatX, y: state.quatY, z: state.quatZ, w: state.quatW).littleEndian
+            withUnsafeBytes(of: qBits) { raw in
+                for i in 0 ..< 4 { out[0x0D + i] = raw[i] }
+            }
+        } else {
+            writeScaledLE(&out, offset: 0x01, value: 0, range: gyroRange)
+            writeScaledLE(&out, offset: 0x03, value: 0, range: gyroRange)
+            writeScaledLE(&out, offset: 0x05, value: 0, range: gyroRange)
+            writeScaledLE(&out, offset: 0x07, value: 0, range: accelRange)
+            writeScaledLE(&out, offset: 0x09, value: 1, range: accelRange)
+            writeScaledLE(&out, offset: 0x0B, value: 0, range: accelRange)
+            let qBits = compressQuaternion(x: 0, y: 0, z: 0, w: 1).littleEndian
+            withUnsafeBytes(of: qBits) { raw in
+                for i in 0 ..< 4 { out[0x0D + i] = raw[i] }
+            }
         }
 
         writeInt16BE(&out, offset: 0x11, toSignedAxis(state.leftStickX))
@@ -555,6 +568,7 @@ public enum PSFeedbackEncoder {
             (.guide, [0x80, 0xAE], [0x80, 0x8E]),
             (.leftThumb, [0x80, 0xAF], [0x80, 0x8F]),
             (.rightThumb, [0x80, 0xB0], [0x80, 0x90]),
+            (.touchpad, [0x80, 0xB1], [0x80, 0x91]),
         ]
 
         // Releases first

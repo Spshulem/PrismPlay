@@ -9,8 +9,26 @@ struct PrismVertexOut {
 struct PrismYUVUniforms {
     float3x3 matrix;
     float3 offset;
+    float2 uvScale;
+    float2 uvOffset;
+    float2 texelSize;
     int transferMode; // 0 = SDR sRGB/709, 1 = HDR10 PQ (BT.2020), 2 = HLG (BT.2020)
     float edrHeadroom;
+    float sharpness;
+    float vibrance;
+    float brightness;
+    float contrast;
+};
+
+struct PrismRGBUniforms {
+    float2 uvScale;
+    float2 uvOffset;
+    float2 texelSize;
+    float sharpness;
+    float vibrance;
+    float brightness;
+    float contrast;
+    float2 pad;
 };
 
 struct PrismSelfTestUniforms {
@@ -77,6 +95,20 @@ static inline float3 bt709ToDisplayP3(float3 c) {
     return m * c;
 }
 
+static inline float3 applyPictureTuning(float3 rgb, float vibrance, float brightness, float contrast, float maxVal) {
+    float3 c = (rgb - 0.5) * contrast + 0.5 + brightness;
+    c = max(c, 0.0);
+    if (abs(vibrance - 1.0) > 0.001) {
+        float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+        float maxC = max(c.r, max(c.g, c.b));
+        float minC = min(c.r, min(c.g, c.b));
+        float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+        float boost = mix(vibrance, 1.0, sat * 0.65);
+        c = mix(float3(luma), c, boost);
+    }
+    return clamp(c, 0.0, maxVal);
+}
+
 fragment float4 prismYUVFragment(
     PrismVertexOut in [[stage_in]],
     texture2d<float> luma [[texture(0)]],
@@ -84,34 +116,56 @@ fragment float4 prismYUVFragment(
     constant PrismYUVUniforms &u [[buffer(0)]]
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float y = luma.sample(s, in.uv).r;
-    float2 cbcr = chroma.sample(s, in.uv).rg;
+    float2 sampleUV = in.uv * u.uvScale + u.uvOffset;
+    float y = luma.sample(s, sampleUV).r;
+
+    // Lightweight 5-tap luma contrast-adaptive sharpening in Y space before YUV->RGB
+    if (u.sharpness > 0.001 && u.texelSize.x > 0.0 && u.texelSize.y > 0.0) {
+        float yN = luma.sample(s, sampleUV + float2(0.0, -u.texelSize.y)).r;
+        float yS = luma.sample(s, sampleUV + float2(0.0,  u.texelSize.y)).r;
+        float yW = luma.sample(s, sampleUV + float2(-u.texelSize.x, 0.0)).r;
+        float yE = luma.sample(s, sampleUV + float2( u.texelSize.x, 0.0)).r;
+        float avg = 0.25 * (yN + yS + yW + yE);
+        y = clamp(y + (y - avg) * (u.sharpness * 0.9), 0.0, 1.0);
+    }
+
+    float2 cbcr = chroma.sample(s, sampleUV).rg;
     float3 rgbPrime = u.matrix * (float3(y, cbcr) - u.offset);
 
+    float maxVal = (u.transferMode == 0) ? 1.0 : max(u.edrHeadroom, 1.0);
     float3 linearP3;
     if (u.transferMode == 1) {
         float3 linear2020 = pqToLinear(rgbPrime);
         linearP3 = bt2020ToDisplayP3(linear2020);
-        float maxVal = max(u.edrHeadroom, 1.0);
-        linearP3 = clamp(linearP3, 0.0, maxVal);
     } else if (u.transferMode == 2) {
         float3 linear2020 = hlgToLinear(rgbPrime);
         linearP3 = bt2020ToDisplayP3(linear2020);
-        float maxVal = max(u.edrHeadroom, 1.0);
-        linearP3 = clamp(linearP3, 0.0, maxVal);
     } else {
         linearP3 = bt709ToDisplayP3(bt709ToLinear(rgbPrime));
     }
+
+    linearP3 = applyPictureTuning(linearP3, u.vibrance, u.brightness, u.contrast, maxVal);
     return float4(max(linearP3, 0.0), 1.0);
 }
 
 fragment float4 prismRGBFragment(
     PrismVertexOut in [[stage_in]],
-    texture2d<float> source [[texture(0)]]
+    texture2d<float> source [[texture(0)]],
+    constant PrismRGBUniforms &u [[buffer(0)]]
 ) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float4 c = source.sample(s, in.uv);
-    return float4(max(c.rgb, 0.0), 1.0);
+    float2 sampleUV = in.uv * u.uvScale + u.uvOffset;
+    float3 c = source.sample(s, sampleUV).rgb;
+    if (u.sharpness > 0.001 && u.texelSize.x > 0.0 && u.texelSize.y > 0.0) {
+        float3 n = source.sample(s, sampleUV + float2(0.0, -u.texelSize.y)).rgb;
+        float3 sPix = source.sample(s, sampleUV + float2(0.0,  u.texelSize.y)).rgb;
+        float3 w = source.sample(s, sampleUV + float2(-u.texelSize.x, 0.0)).rgb;
+        float3 e = source.sample(s, sampleUV + float2( u.texelSize.x, 0.0)).rgb;
+        float3 avg = 0.25 * (n + sPix + w + e);
+        c = max(c + (c - avg) * (u.sharpness * 0.9), 0.0);
+    }
+    c = applyPictureTuning(c, u.vibrance, u.brightness, u.contrast, 16.0);
+    return float4(max(c, 0.0), 1.0);
 }
 
 fragment float4 prismSelfTestFragment(

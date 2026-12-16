@@ -863,6 +863,10 @@ public final class PSCtrlChannel: @unchecked Sendable {
         try await stream.send(frame)
     }
 
+    public func sendStandby() async {
+        try? await sendMessage(type: .goToRest, payload: Data())
+    }
+
     public func close() async {
         readTask?.cancel()
         readTask = nil

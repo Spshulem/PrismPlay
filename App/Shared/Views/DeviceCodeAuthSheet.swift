@@ -53,6 +53,7 @@ public struct DeviceCodeAuthSheet: View {
                         .tracking(2.0)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
+                        #if !os(tvOS)
                         .textSelection(.enabled)
 
                     Button {
@@ -67,6 +68,7 @@ public struct DeviceCodeAuthSheet: View {
                     }
                     .prismSecondaryGlassButton()
                     .help("Copy code")
+                    #endif
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -105,19 +107,21 @@ public struct DeviceCodeAuthSheet: View {
 
     @ViewBuilder
     private var authActionButtons: some View {
+        #if !os(tvOS)
         Button {
             openURL(prompt.verificationURLComplete ?? prompt.verificationURL)
         } label: {
             Label("Open Verification Page", systemImage: "safari")
         }
         .prismProminentGlassButton()
+        #endif
 
         Button("Cancel", role: .cancel, action: onCancel)
             .prismSecondaryGlassButton()
     }
 
     private func copyToClipboard(_ value: String) {
-        #if canImport(UIKit)
+        #if canImport(UIKit) && !os(tvOS)
         UIPasteboard.general.string = value
         #elseif canImport(AppKit)
         NSPasteboard.general.clearContents()

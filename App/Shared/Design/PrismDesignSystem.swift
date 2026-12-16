@@ -16,6 +16,17 @@ public struct PrismGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
                     shape.fill(tint.opacity(0.08))
                 }
             }
+        #elseif os(tvOS)
+        content
+            .background(.regularMaterial, in: shape)
+            .overlay {
+                shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+            }
+            .background {
+                if let tint {
+                    shape.fill(tint.opacity(0.08))
+                }
+            }
         #else
         if #available(iOS 26.0, macOS 26.0, *) {
             content
@@ -67,7 +78,7 @@ public extension View {
 
     @ViewBuilder
     func prismProminentGlassButton() -> some View {
-        #if os(visionOS)
+        #if os(visionOS) || os(tvOS)
         self.buttonStyle(.borderedProminent)
         #else
         if #available(iOS 26.0, macOS 26.0, *) {
@@ -80,7 +91,7 @@ public extension View {
 
     @ViewBuilder
     func prismSecondaryGlassButton() -> some View {
-        #if os(visionOS)
+        #if os(visionOS) || os(tvOS)
         self.buttonStyle(.bordered)
         #else
         if #available(iOS 26.0, macOS 26.0, *) {
@@ -102,7 +113,7 @@ public struct PrismGlassGroup<Content: View>: View {
     }
 
     public var body: some View {
-        #if os(visionOS)
+        #if os(visionOS) || os(tvOS)
         content
         #else
         if #available(iOS 26.0, macOS 26.0, *) {

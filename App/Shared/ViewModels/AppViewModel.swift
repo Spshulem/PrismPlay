@@ -1,4 +1,6 @@
+#if !os(tvOS)
 import AuthenticationServices
+#endif
 import Foundation
 import Observation
 import PrismCore
@@ -35,15 +37,29 @@ public final class AppViewModel {
     public let tipJar = TipJarStore()
     public let feedbackClient = BuildBetterFeedbackClient(endpoint: AppBrandInfo.feedbackEndpointURL)
     public private(set) var hardwareCapabilities: HardwareVideoCapabilities
+    private let awakeAssertion = StreamAwakeAssertion()
+    #if os(iOS)
+    public let externalDisplay = ExternalDisplayCoordinator()
+    public var useExternalDisplayWhenConnected = true {
+        didSet {
+            UserDefaults.standard.set(useExternalDisplayWhenConnected, forKey: externalDisplayKey)
+            if !useExternalDisplayWhenConnected {
+                externalDisplay.detach()
+            } else if isPresentingStream {
+                externalDisplay.attach(renderer: renderer, targetFPS: activeEffectiveQuality.frameRate.rawValue)
+            }
+        }
+    }
+    #endif
 
     public var selectedTab: AppNavigationTab = .home
     public var qualityConfig: StreamQualityConfig {
         didSet {
             saveQualityConfig()
-            renderer?.configure(quality: qualityConfig)
-            inputHub.setHapticsEnabled(qualityConfig.enableHaptics)
+            syncRendererAndInputConfig()
         }
     }
+    public private(set) var qualityOverridesByProvider: [ProviderID: StreamQualityConfig] = [:]
 
     public private(set) var catalogsByProvider: [ProviderID: [CatalogItem]] = [:]
     public private(set) var favoriteItems: [CatalogItem] = []
@@ -76,6 +92,8 @@ public final class AppViewModel {
     public var feedbackInitialProviderID: ProviderID?
 
     private let qualityDefaultsKey = "prismplay.qualityConfig.v2"
+    private let qualityOverridesKey = "prismplay.qualityOverrides.v1"
+    private let externalDisplayKey = "prismplay.externalDisplay.v1"
     private let favoritesDefaultsKey = "prismplay.favorites.v1"
     private let recentsDefaultsKey = "prismplay.recents.v1"
     private let onboardingCompletedKey = "prismplay.onboarding.completed.v1"
@@ -133,9 +151,7 @@ public final class AppViewModel {
         reg.register(XboxProvider(mode: .xboxCloud))
         reg.register(XboxProvider(mode: .xboxRemote))
         reg.register(BoosteroidProvider())
-        #if DEBUG
         reg.register(MoonlightProvider())
-        #endif
         reg.register(PlayStationRemoteProvider())
         reg.register(LunaProvider())
         self.registry = reg
@@ -164,6 +180,29 @@ public final class AppViewModel {
             self.qualityConfig = Self.recommendedQuality(for: caps)
         }
 
+        if let ovData = UserDefaults.standard.data(forKey: qualityOverridesKey),
+           let ovDecoded = try? JSONDecoder().decode([String: StreamQualityConfig].self, from: ovData)
+        {
+            var map: [ProviderID: StreamQualityConfig] = [:]
+            for (k, var v) in ovDecoded {
+                if let pid = ProviderID(rawValue: k) {
+                    v.displayNativeWidth = caps.displayPixelWidth
+                    v.displayNativeHeight = caps.displayPixelHeight
+                    v.displaySupportsHDR = caps.supportsHDRDisplay
+                    map[pid] = v
+                }
+            }
+            self.qualityOverridesByProvider = map
+        }
+
+        #if os(iOS)
+        if UserDefaults.standard.object(forKey: externalDisplayKey) != nil {
+            self.useExternalDisplayWhenConnected = UserDefaults.standard.bool(forKey: externalDisplayKey)
+        }
+        #endif
+
+        inputHub.setHapticsEnabled(qualityConfig.enableHaptics)
+        inputHub.controllerProfile = qualityConfig.controllerProfile
         renderer?.configure(quality: qualityConfig)
         renderer?.setMetricsHandler { [weak self] metrics in
             Task { @MainActor [weak self] in
@@ -179,6 +218,21 @@ public final class AppViewModel {
            let recDecoded = try? JSONDecoder().decode([CatalogItem].self, from: recData)
         {
             self.recentItems = Array(recDecoded.filter { reg.provider(for: $0.providerID) != nil }.prefix(maxRecentItems))
+        }
+
+        if self.favoriteItems.isEmpty, let cloudFavs = CloudSyncHelper.shared.pullFavoritesIfAvailable() {
+            self.favoriteItems = cloudFavs.filter { reg.provider(for: $0.providerID) != nil }
+        }
+        if self.recentItems.isEmpty, let cloudRecents = CloudSyncHelper.shared.pullRecentsIfAvailable() {
+            self.recentItems = Array(cloudRecents.filter { reg.provider(for: $0.providerID) != nil }.prefix(maxRecentItems))
+        }
+        if UserDefaults.standard.stringArray(forKey: enabledProvidersKey) == nil,
+           let cloudProviders = CloudSyncHelper.shared.pullEnabledProvidersIfAvailable()
+        {
+            let valid = cloudProviders.intersection(allProviderIDs)
+            if !valid.isEmpty {
+                self.enabledProviderIDs = valid
+            }
         }
     }
 
@@ -205,6 +259,7 @@ public final class AppViewModel {
         if let encoded = try? JSONEncoder().encode(recentItems) {
             UserDefaults.standard.set(encoded, forKey: recentsDefaultsKey)
         }
+        CloudSyncHelper.shared.pushRecents(recentItems)
     }
 
     public func isFavorite(_ item: CatalogItem) -> Bool {
@@ -220,6 +275,7 @@ public final class AppViewModel {
         if let encoded = try? JSONEncoder().encode(favoriteItems) {
             UserDefaults.standard.set(encoded, forKey: favoritesDefaultsKey)
         }
+        CloudSyncHelper.shared.pushFavorites(favoriteItems)
     }
 
     public func favorites(for providerID: ProviderID) -> [CatalogItem] {
@@ -311,6 +367,7 @@ public final class AppViewModel {
         } else {
             UserDefaults.standard.set(resolved.map(\.rawValue).sorted(), forKey: enabledProvidersKey)
         }
+        CloudSyncHelper.shared.pushEnabledProviders(resolved)
     }
 
     public func presentOnboarding(startingAt step: OnboardingStartStep = .welcome) {
@@ -389,6 +446,9 @@ public final class AppViewModel {
     }
 
     public func signInWeb(for providerID: ProviderID) async {
+        #if os(tvOS)
+        lastErrorMessage = "Web OAuth sign-in is not available on Apple TV. Use Code / QR Sign-In or Host Pairing instead."
+        #else
         guard let provider = registry.provider(for: providerID) else { return }
         lastErrorMessage = nil
         do {
@@ -412,8 +472,10 @@ public final class AppViewModel {
                 lastErrorMessage = error.localizedDescription
             }
         }
+        #endif
     }
 
+    #if !os(tvOS)
     private func runInAppWebAuthSheet(
         title: String,
         url: URL,
@@ -440,6 +502,7 @@ public final class AppViewModel {
         return nsError.domain == ASWebAuthenticationSessionError.errorDomain
             && nsError.code == ASWebAuthenticationSessionError.canceledLogin.rawValue
     }
+    #endif
 
     public func startDeviceCodeSignIn(for providerID: ProviderID) async {
         guard let provider = registry.provider(for: providerID) else { return }
@@ -553,6 +616,55 @@ public final class AppViewModel {
         }
     }
 
+    public var activeEffectiveQuality: StreamQualityConfig {
+        effectiveQuality(for: activeStreamProviderID)
+    }
+
+    public func effectiveQuality(for providerID: ProviderID?) -> StreamQualityConfig {
+        if let providerID, var custom = qualityOverridesByProvider[providerID] {
+            custom.displayNativeWidth = qualityConfig.displayNativeWidth
+            custom.displayNativeHeight = qualityConfig.displayNativeHeight
+            custom.displaySupportsHDR = qualityConfig.displaySupportsHDR
+            return custom
+        }
+        return qualityConfig
+    }
+
+    public func setQualityOverride(_ overrideConfig: StreamQualityConfig?, for providerID: ProviderID) {
+        if var overrideConfig {
+            overrideConfig.displayNativeWidth = qualityConfig.displayNativeWidth
+            overrideConfig.displayNativeHeight = qualityConfig.displayNativeHeight
+            overrideConfig.displaySupportsHDR = qualityConfig.displaySupportsHDR
+            qualityOverridesByProvider[providerID] = overrideConfig
+        } else {
+            qualityOverridesByProvider.removeValue(forKey: providerID)
+        }
+        saveQualityOverrides()
+        syncRendererAndInputConfig()
+    }
+
+    public func cycleActiveScalingMode() {
+        if let pid = activeStreamProviderID, var overrideConfig = qualityOverridesByProvider[pid] {
+            overrideConfig.scalingMode = overrideConfig.scalingMode.next
+            setQualityOverride(overrideConfig, for: pid)
+        } else {
+            qualityConfig.scalingMode = qualityConfig.scalingMode.next
+        }
+    }
+
+    public func toggleStreamMicrophone() {
+        let nextEnabled: Bool
+        if let pid = activeStreamProviderID, var overrideConfig = qualityOverridesByProvider[pid] {
+            overrideConfig.enableMicrophone.toggle()
+            nextEnabled = overrideConfig.enableMicrophone
+            setQualityOverride(overrideConfig, for: pid)
+        } else {
+            qualityConfig.enableMicrophone.toggle()
+            nextEnabled = qualityConfig.enableMicrophone
+        }
+        StreamAudioCoordinator.shared.configureForStreaming(enableMicrophone: nextEnabled)
+    }
+
     public func startStream(providerID: ProviderID, item: CatalogItem) async {
         streamStartTask?.cancel()
         streamStartTask = nil
@@ -563,19 +675,29 @@ public final class AppViewModel {
         isSelfTestActive = false
         recordRecent(item)
 
+        let sessionQuality = effectiveQuality(for: providerID)
+
         guard let renderer else {
             streamErrorMessage = "Metal rendering device unavailable on this platform."
             isPresentingStream = true
             return
         }
 
+        awakeAssertion.acquire()
         renderer.setSelfTestEnabled(false)
-        renderer.configure(quality: qualityConfig)
+        renderer.configure(quality: sessionQuality)
+        inputHub.setHapticsEnabled(sessionQuality.enableHaptics)
+        inputHub.controllerProfile = sessionQuality.controllerProfile
         isPresentingStream = true
-        showVirtualGamepad = qualityConfig.enableVirtualGamepad
-        if qualityConfig.enablePointerLock {
+        showVirtualGamepad = sessionQuality.enableVirtualGamepad
+        if sessionQuality.enablePointerLock {
             inputHub.setPointerLocked(true)
         }
+        #if os(iOS)
+        if useExternalDisplayWhenConnected {
+            externalDisplay.attach(renderer: renderer, targetFPS: sessionQuality.frameRate.rawValue)
+        }
+        #endif
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -583,7 +705,7 @@ public final class AppViewModel {
                 try await self.registry.startSession(
                     providerID: providerID,
                     item: item,
-                    quality: self.qualityConfig,
+                    quality: sessionQuality,
                     videoSink: renderer,
                     inputSource: self.inputHub
                 )
@@ -605,10 +727,23 @@ public final class AppViewModel {
     }
 
     public func retryActiveStreamSafeProfile() async {
-        qualityConfig.resolution = .p1080
-        qualityConfig.frameRate = .fps60
-        qualityConfig.colorMode = .sdr8Bit
-        qualityConfig.transportPreference = .webrtc
+        if let pid = activeStreamProviderID {
+            var safe = effectiveQuality(for: pid)
+            safe.resolution = .p1080
+            safe.frameRate = .fps60
+            safe.colorMode = .sdr8Bit
+            safe.transportPreference = .webrtc
+            if qualityOverridesByProvider[pid] != nil {
+                setQualityOverride(safe, for: pid)
+            } else {
+                qualityConfig = safe
+            }
+        } else {
+            qualityConfig.resolution = .p1080
+            qualityConfig.frameRate = .fps60
+            qualityConfig.colorMode = .sdr8Bit
+            qualityConfig.transportPreference = .webrtc
+        }
         await retryActiveStream()
     }
 
@@ -622,20 +757,35 @@ public final class AppViewModel {
             lastErrorMessage = "Metal rendering device unavailable."
             return
         }
+        awakeAssertion.acquire()
         lastErrorMessage = nil
         isSelfTestActive = true
         renderer.configure(quality: qualityConfig)
         renderer.setSelfTestEnabled(true)
         isPresentingStream = true
+        #if os(iOS)
+        if useExternalDisplayWhenConnected {
+            externalDisplay.attach(renderer: renderer, targetFPS: qualityConfig.frameRate.rawValue)
+        }
+        #endif
     }
 
-    public func stopActiveStream() async {
+    public func stopActiveStream(putPlayStationInRestMode: Bool = false) async {
         streamStartTask?.cancel()
         streamStartTask = nil
         inputHub.setPointerLocked(false)
+        awakeAssertion.release()
+        #if os(iOS)
+        externalDisplay.detach()
+        #endif
         if isSelfTestActive {
             renderer?.setSelfTestEnabled(false)
             isSelfTestActive = false
+        }
+        if putPlayStationInRestMode,
+           let psRemote = registry.activeProvider as? PlayStationRemoteProvider
+        {
+            await psRemote.stopSession(putInRestMode: true)
         }
         await registry.stopActiveSession()
         streamErrorMessage = nil
@@ -658,12 +808,27 @@ public final class AppViewModel {
         )
     }
 
+    private func syncRendererAndInputConfig() {
+        let activeQuality = activeEffectiveQuality
+        renderer?.configure(quality: activeQuality)
+        inputHub.setHapticsEnabled(activeQuality.enableHaptics)
+        inputHub.controllerProfile = activeQuality.controllerProfile
+    }
+
     private func saveQualityConfig() {
         if let data = try? JSONEncoder().encode(qualityConfig) {
             UserDefaults.standard.set(data, forKey: qualityDefaultsKey)
         }
     }
 
+    private func saveQualityOverrides() {
+        let raw = Dictionary(uniqueKeysWithValues: qualityOverridesByProvider.map { ($0.key.rawValue, $0.value) })
+        if let data = try? JSONEncoder().encode(raw) {
+            UserDefaults.standard.set(data, forKey: qualityOverridesKey)
+        }
+    }
+
+    #if !os(tvOS)
     private static func runWebAuthSession(url: URL, callbackScheme: String) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let session = ASWebAuthenticationSession(
@@ -681,4 +846,5 @@ public final class AppViewModel {
             session.start()
         }
     }
+    #endif
 }

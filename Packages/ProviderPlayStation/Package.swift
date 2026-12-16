@@ -8,6 +8,7 @@ let package = Package(
         .macOS(.v15),
         .iOS(.v18),
         .visionOS(.v2),
+        .tvOS(.v18),
     ],
     products: [
         .library(name: "ProviderPlayStation", targets: ["ProviderPlayStation"]),

@@ -243,6 +243,7 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
     private weak var activeInputSource: (any InputEventSource)?
     private weak var activeVideoSink: (any VideoFrameSink)?
     private var gamepadToken: UUID?
+    private var restModeOnDisconnect = false
 
     public override init() {
         super.init()
@@ -493,6 +494,7 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
         }
 
         streamTransport = transport
+        restModeOnDisconnect = quality.controllerProfile.putPlayStationInRestModeOnDisconnect
         await MainActor.run { sessionState = .connecting }
         try await transport.start(
             hapticsHandler: { haptic in
@@ -527,12 +529,23 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
     }
 
     public func stopSession() async {
+        await stopSession(putInRestMode: restModeOnDisconnect)
+    }
+
+    public func stopSession(putInRestMode: Bool) async {
         if let token = gamepadToken {
             activeInputSource?.removeGamepadHandler(token)
         }
         gamepadToken = nil
-        streamTransport?.stop()
+        if let streamTransport {
+            if putInRestMode {
+                await streamTransport.stopAndEnterRestMode()
+            } else {
+                streamTransport.stop()
+            }
+        }
         streamTransport = nil
+        restModeOnDisconnect = false
         activeVideoSink?.resetVideoSurface()
         await MainActor.run {
             StreamAudioCoordinator.shared.deactivate()
@@ -571,6 +584,7 @@ public final class PlayStationCloudProvider: NSObject, StreamingProvider, @unche
     private weak var activeInputSource: (any InputEventSource)?
     private weak var activeVideoSink: (any VideoFrameSink)?
     private var gamepadToken: UUID?
+    private var restModeOnDisconnect = false
 
     public override init() {
         super.init()

@@ -392,4 +392,31 @@ struct ProviderPlayStationTests {
         #expect(parsedFrames[0].type == PSSceRudpFrame.FrameType.sessionMessage.rawValue)
         #expect(parsedFrames[1].data == Data("hello".utf8))
     }
+
+    @Test("PSFeedbackEncoder encodes real gyro motion and DualSense touchpad events and standby type is 0x0050")
+    func motionTouchpadAndRestMode() {
+        #expect(PSCtrlChannel.MessageType.goToRest.rawValue == 0x0050)
+
+        let restState = GamepadInputState(
+            gyroX: 0, gyroY: 0, gyroZ: 0,
+            hasMotionData: false
+        )
+        let motionState = GamepadInputState(
+            gyroX: 3.5, gyroY: -1.2, gyroZ: 0.8,
+            accelX: 0.1, accelY: 0.95, accelZ: -0.2,
+            quatX: 0.1, quatY: 0.2, quatZ: 0.3, quatW: 0.92,
+            hasMotionData: true
+        )
+        let quietEncoded = PSFeedbackEncoder.encodeState(from: restState)
+        let activeEncoded = PSFeedbackEncoder.encodeState(from: motionState)
+        #expect(quietEncoded.count == PSFeedbackEncoder.stateSize)
+        #expect(activeEncoded.count == PSFeedbackEncoder.stateSize)
+        #expect(quietEncoded != activeEncoded)
+
+        let tpDown = GamepadInputState(buttons: [.touchpad])
+        let events = PSFeedbackEncoder.diffHistoryEvents(from: GamepadInputState(), to: tpDown)
+        #expect(events.contains(Data([0x80, 0xB1])))
+        let releaseEvents = PSFeedbackEncoder.diffHistoryEvents(from: tpDown, to: GamepadInputState())
+        #expect(releaseEvents.contains(Data([0x80, 0x91])))
+    }
 }

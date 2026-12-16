@@ -4,7 +4,7 @@ import VideoToolbox
 
 #if os(macOS)
 import AppKit
-#elseif os(iOS)
+#elseif os(iOS) || os(tvOS)
 import UIKit
 #endif
 
@@ -77,6 +77,12 @@ public struct HardwareVideoCapabilities: Equatable, Sendable {
         let screen = UIScreen.main
         refreshRate = max(60, screen.maximumFramesPerSecond)
         headroom = Double(screen.potentialEDRHeadroom)
+        rawW = Int(screen.nativeBounds.width.rounded())
+        rawH = Int(screen.nativeBounds.height.rounded())
+        #elseif os(tvOS)
+        let screen = UIScreen.main
+        refreshRate = max(60, screen.maximumFramesPerSecond)
+        headroom = 2.0
         rawW = Int(screen.nativeBounds.width.rounded())
         rawH = Int(screen.nativeBounds.height.rounded())
         #elseif os(visionOS)

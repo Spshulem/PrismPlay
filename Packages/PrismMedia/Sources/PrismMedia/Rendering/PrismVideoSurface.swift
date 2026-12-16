@@ -5,9 +5,17 @@ import SwiftUI
 
 private final class DisplayLinkHolder: @unchecked Sendable {
     var link: CADisplayLink?
+    weak var renderer: PrismMetalRenderer?
+    weak var metalLayer: CAMetalLayer?
+
     func invalidate() {
         link?.invalidate()
         link = nil
+        if let metalLayer {
+            renderer?.detach(metalLayer: metalLayer)
+        }
+        renderer = nil
+        metalLayer = nil
     }
 }
 
@@ -45,6 +53,8 @@ public final class PrismMacMetalView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer = metalLayer
+        linkHolder.renderer = renderer
+        linkHolder.metalLayer = metalLayer
         renderer.attach(metalLayer: metalLayer)
         setupDisplayLink()
     }
@@ -136,6 +146,8 @@ public final class PrismUIKitMetalView: UIView {
         self.targetFPS = targetFPS
         super.init(frame: .zero)
         if let metalLayer = layer as? CAMetalLayer {
+            linkHolder.renderer = renderer
+            linkHolder.metalLayer = metalLayer
             renderer.attach(metalLayer: metalLayer)
         }
         setupDisplayLink()
@@ -154,7 +166,7 @@ public final class PrismUIKitMetalView: UIView {
         super.layoutSubviews()
         guard let metalLayer = layer as? CAMetalLayer else { return }
         let scale: CGFloat
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         scale = window?.screen.scale ?? UIScreen.main.scale
         #else
         scale = 2.0

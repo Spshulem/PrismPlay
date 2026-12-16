@@ -6,6 +6,9 @@ public enum StreamResolution: String, CaseIterable, Codable, Sendable, Identifia
     case p1440
     case uhd4K
     case uhd5K
+    case uw1080
+    case uw1440
+    case wqxga1610
 
     public var id: String { rawValue }
 
@@ -16,6 +19,9 @@ public enum StreamResolution: String, CaseIterable, Codable, Sendable, Identifia
         case .p1440: "1440p (2560×1440)"
         case .uhd4K: "4K (3840×2160)"
         case .uhd5K: "5K (5120×2880)"
+        case .uw1080: "Ultrawide 1080p (2560×1080)"
+        case .uw1440: "Ultrawide 1440p (3440×1440)"
+        case .wqxga1610: "16:10 QHD+ (2560×1600)"
         }
     }
 
@@ -39,12 +45,136 @@ public enum StreamResolution: String, CaseIterable, Codable, Sendable, Identifia
         case .p1440: (2560, 1440)
         case .uhd4K: (3840, 2160)
         case .uhd5K: (5120, 2880)
+        case .uw1080: (2560, 1080)
+        case .uw1440: (3440, 1440)
+        case .wqxga1610: (2560, 1600)
         }
     }
 
     public var wireResolutionString: String {
         let dims = dimensions
         return "\(dims.width)x\(dims.height)"
+    }
+}
+
+public enum StreamScalingMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case fit
+    case fill
+    case stretch
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .fit: "Fit (Original Aspect)"
+        case .fill: "Fill (No Black Bars)"
+        case .stretch: "Stretch"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .fit: "Fit"
+        case .fill: "Fill"
+        case .stretch: "Stretch"
+        }
+    }
+
+    public var sfSymbolName: String {
+        switch self {
+        case .fit: "rectangle.arrowtriangle.2.inward"
+        case .fill: "rectangle.arrowtriangle.2.outward"
+        case .stretch: "arrow.left.and.right.square"
+        }
+    }
+
+    public var next: StreamScalingMode {
+        switch self {
+        case .fit: .fill
+        case .fill: .stretch
+        case .stretch: .fit
+        }
+    }
+}
+
+public struct PictureTuningConfig: Codable, Equatable, Sendable {
+    public var sharpness: Double
+    public var vibrance: Double
+    public var brightness: Double
+    public var contrast: Double
+
+    public init(
+        sharpness: Double = 0.0,
+        vibrance: Double = 1.0,
+        brightness: Double = 0.0,
+        contrast: Double = 1.0
+    ) {
+        self.sharpness = min(max(sharpness, 0.0), 1.0)
+        self.vibrance = min(max(vibrance, 0.5), 1.6)
+        self.brightness = min(max(brightness, -0.25), 0.25)
+        self.contrast = min(max(contrast, 0.7), 1.4)
+    }
+
+    public var isDefault: Bool {
+        abs(sharpness) < 0.001
+            && abs(vibrance - 1.0) < 0.001
+            && abs(brightness) < 0.001
+            && abs(contrast - 1.0) < 0.001
+    }
+}
+
+public struct ControllerProfileConfig: Codable, Equatable, Sendable {
+    public var swapNintendoFaceButtons: Bool
+    public var leftStickDeadzone: Float
+    public var rightStickDeadzone: Float
+    public var triggerThreshold: Float
+    public var enableGyroMotion: Bool
+    public var enableGyroAimingToRightStick: Bool
+    public var gyroSensitivity: Float
+    public var virtualGamepadOpacity: Double
+    public var virtualGamepadScale: Double
+    public var autoHideControlsSeconds: Double
+    public var putPlayStationInRestModeOnDisconnect: Bool
+
+    public init(
+        swapNintendoFaceButtons: Bool = false,
+        leftStickDeadzone: Float = 0.12,
+        rightStickDeadzone: Float = 0.12,
+        triggerThreshold: Float = 0.02,
+        enableGyroMotion: Bool = true,
+        enableGyroAimingToRightStick: Bool = false,
+        gyroSensitivity: Float = 1.0,
+        virtualGamepadOpacity: Double = 0.72,
+        virtualGamepadScale: Double = 1.0,
+        autoHideControlsSeconds: Double = 4.0,
+        putPlayStationInRestModeOnDisconnect: Bool = false
+    ) {
+        self.swapNintendoFaceButtons = swapNintendoFaceButtons
+        self.leftStickDeadzone = min(max(leftStickDeadzone, 0.0), 0.45)
+        self.rightStickDeadzone = min(max(rightStickDeadzone, 0.0), 0.45)
+        self.triggerThreshold = min(max(triggerThreshold, 0.0), 0.35)
+        self.enableGyroMotion = enableGyroMotion
+        self.enableGyroAimingToRightStick = enableGyroAimingToRightStick
+        self.gyroSensitivity = min(max(gyroSensitivity, 0.25), 3.0)
+        self.virtualGamepadOpacity = min(max(virtualGamepadOpacity, 0.25), 1.0)
+        self.virtualGamepadScale = min(max(virtualGamepadScale, 0.75), 1.35)
+        self.autoHideControlsSeconds = max(0.0, autoHideControlsSeconds)
+        self.putPlayStationInRestModeOnDisconnect = putPlayStationInRestModeOnDisconnect
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.swapNintendoFaceButtons = try c.decodeIfPresent(Bool.self, forKey: .swapNintendoFaceButtons) ?? false
+        self.leftStickDeadzone = try c.decodeIfPresent(Float.self, forKey: .leftStickDeadzone) ?? 0.12
+        self.rightStickDeadzone = try c.decodeIfPresent(Float.self, forKey: .rightStickDeadzone) ?? 0.12
+        self.triggerThreshold = try c.decodeIfPresent(Float.self, forKey: .triggerThreshold) ?? 0.02
+        self.enableGyroMotion = try c.decodeIfPresent(Bool.self, forKey: .enableGyroMotion) ?? true
+        self.enableGyroAimingToRightStick = try c.decodeIfPresent(Bool.self, forKey: .enableGyroAimingToRightStick) ?? false
+        self.gyroSensitivity = try c.decodeIfPresent(Float.self, forKey: .gyroSensitivity) ?? 1.0
+        self.virtualGamepadOpacity = try c.decodeIfPresent(Double.self, forKey: .virtualGamepadOpacity) ?? 0.72
+        self.virtualGamepadScale = try c.decodeIfPresent(Double.self, forKey: .virtualGamepadScale) ?? 1.0
+        self.autoHideControlsSeconds = try c.decodeIfPresent(Double.self, forKey: .autoHideControlsSeconds) ?? 4.0
+        self.putPlayStationInRestModeOnDisconnect = try c.decodeIfPresent(Bool.self, forKey: .putPlayStationInRestModeOnDisconnect) ?? false
     }
 }
 
@@ -169,6 +299,9 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
     public var enableMicrophone: Bool
     public var enableVirtualGamepad: Bool
     public var transportPreference: StreamTransportPreference
+    public var scalingMode: StreamScalingMode
+    public var pictureTuning: PictureTuningConfig
+    public var controllerProfile: ControllerProfileConfig
     public var displayNativeWidth: Int?
     public var displayNativeHeight: Int?
     public var displaySupportsHDR: Bool?
@@ -188,6 +321,9 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
         enableMicrophone: Bool = false,
         enableVirtualGamepad: Bool = false,
         transportPreference: StreamTransportPreference = .auto,
+        scalingMode: StreamScalingMode = .fit,
+        pictureTuning: PictureTuningConfig = PictureTuningConfig(),
+        controllerProfile: ControllerProfileConfig = ControllerProfileConfig(),
         displayNativeWidth: Int? = nil,
         displayNativeHeight: Int? = nil,
         displaySupportsHDR: Bool? = nil
@@ -206,6 +342,9 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
         self.enableMicrophone = enableMicrophone
         self.enableVirtualGamepad = enableVirtualGamepad
         self.transportPreference = transportPreference
+        self.scalingMode = scalingMode
+        self.pictureTuning = pictureTuning
+        self.controllerProfile = controllerProfile
         self.displayNativeWidth = displayNativeWidth
         self.displayNativeHeight = displayNativeHeight
         self.displaySupportsHDR = displaySupportsHDR
@@ -228,6 +367,9 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
         self.enableMicrophone = try container.decodeIfPresent(Bool.self, forKey: .enableMicrophone) ?? false
         self.enableVirtualGamepad = try container.decodeIfPresent(Bool.self, forKey: .enableVirtualGamepad) ?? false
         self.transportPreference = try container.decodeIfPresent(StreamTransportPreference.self, forKey: .transportPreference) ?? .auto
+        self.scalingMode = try container.decodeIfPresent(StreamScalingMode.self, forKey: .scalingMode) ?? .fit
+        self.pictureTuning = try container.decodeIfPresent(PictureTuningConfig.self, forKey: .pictureTuning) ?? PictureTuningConfig()
+        self.controllerProfile = try container.decodeIfPresent(ControllerProfileConfig.self, forKey: .controllerProfile) ?? ControllerProfileConfig()
         self.displayNativeWidth = try container.decodeIfPresent(Int.self, forKey: .displayNativeWidth)
         self.displayNativeHeight = try container.decodeIfPresent(Int.self, forKey: .displayNativeHeight)
         self.displaySupportsHDR = try container.decodeIfPresent(Bool.self, forKey: .displaySupportsHDR)
