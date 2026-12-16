@@ -55,7 +55,9 @@ public struct DeviceCodeAuthSheet: View {
                         .minimumScaleFactor(0.75)
                         #if !os(tvOS)
                         .textSelection(.enabled)
+                        #endif
 
+                    #if !os(tvOS)
                     Button {
                         copyToClipboard(prompt.userCode)
                         copiedCode = true
