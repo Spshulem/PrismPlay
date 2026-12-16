@@ -252,4 +252,64 @@ struct ProviderGFNTests {
         #expect(parsed[0].metadata["launchAppId"] == "554433")
         #expect(parsed[0].artworkURL?.absoluteString == "https://img.nvidiagrid.net/apps/wc3/banner.jpg;f=webp;w=360")
     }
+
+    @Test("CloudMatch signaling resolution, requestStatus validation, and RESUME claim body")
+    func cloudMatchClaimAndValidation() throws {
+        #expect(GFNCloudMatchClient.normalizedRigHost(".cloudmatchbeta.nvidiagrid.net") == nil)
+        #expect(GFNCloudMatchClient.normalizedRigHost("80-12-34-56.cloudmatchbeta.nvidiagrid.net") == "80-12-34-56.cloudmatchbeta.nvidiagrid.net")
+
+        #expect(
+            GFNCloudMatchClient.resolveSignalingURL(
+                serverIP: "80.12.34.56",
+                resourcePath: "rtsps://rig-1.nvidiagrid.net:322/nvst/"
+            ) == "wss://rig-1.nvidiagrid.net/nvst/"
+        )
+        #expect(
+            GFNCloudMatchClient.resolveSignalingURL(
+                serverIP: "80.12.34.56",
+                resourcePath: "/nvst/"
+            ) == "wss://80.12.34.56:443/nvst/"
+        )
+        #expect(
+            GFNCloudMatchClient.resolveSignalingURL(
+                serverIP: ".cloudmatchbeta.nvidiagrid.net",
+                resourcePath: "/nvst/"
+            ) == ""
+        )
+
+        let errorJSON = """
+        {
+          "requestStatus": {
+            "statusCode": 8,
+            "statusDescription": "Session limit reached for free tier"
+          }
+        }
+        """
+        do {
+            _ = try GFNCloudMatchClient.parseAllocation(
+                data: Data(errorJSON.utf8),
+                base: GFNEndpoints.defaultStreamingURL,
+                clientID: "c1",
+                deviceID: "d1"
+            )
+            Issue.record("Expected parseAllocation to throw on statusCode != 1")
+        } catch {
+            #expect(error.localizedDescription.contains("Session limit reached for free tier"))
+        }
+
+        let claim = GFNCloudMatchClient.buildClaimBody(
+            appId: "100851511",
+            deviceID: "dev-123",
+            acceptedSdrHdrMode: 1,
+            audioChannels: 6,
+            subSessionId: "sub-1",
+            timezoneOffsetMs: -28_800_000
+        )
+        #expect(claim["action"] as? Int == 2)
+        #expect(claim["data"] as? String == "RESUME")
+        let reqData = try #require(claim["sessionRequestData"] as? [String: Any])
+        #expect(reqData["appId"] as? Int == 100851511)
+        #expect(reqData["sdrHdrMode"] as? Int == 1)
+        #expect(reqData["secureRTSPSupported"] as? Bool == false)
+    }
 }

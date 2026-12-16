@@ -443,6 +443,6 @@ public struct ProviderDetailView: View {
             .prismProminentGlassButton()
         }
         .padding(12)
-        .prismGlassCard(cornerRadius: 16, interactive: true)
+        .prismGlassCard(cornerRadius: 16, interactive: false)
     }
 }

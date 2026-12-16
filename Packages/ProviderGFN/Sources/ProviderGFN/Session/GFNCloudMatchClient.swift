@@ -16,7 +16,8 @@ public nonisolated func gfnStandardHeaders(
     token: String,
     clientId: String,
     deviceId: String,
-    includeOrigin: Bool = true
+    includeOrigin: Bool = true,
+    streamer: String = "WEBRTC"
 ) -> [String: String] {
     var h: [String: String] = [
         "User-Agent": GFNEndpoints.userAgent,
@@ -25,7 +26,7 @@ public nonisolated func gfnStandardHeaders(
         "Content-Type": "application/json",
         "nv-browser-type": "CHROME",
         "nv-client-id": clientId,
-        "nv-client-streamer": "NVIDIA-CLASSIC",
+        "nv-client-streamer": streamer,
         "nv-client-type": "NATIVE",
         "nv-client-version": GFNEndpoints.gfnClientVersion,
         "nv-device-make": "UNKNOWN",
@@ -80,6 +81,8 @@ public nonisolated struct GFNSessionAllocation: Equatable, Sendable {
     public let rtspsEndpoints: [String]
     public let gpuType: String?
     public let queuePosition: Int?
+    public let acceptedSdrHdrMode: Int
+    public let isInQueue: Bool
     public let iceServers: [GFNIceServerConfig]
     public let mediaPort: Int?
     public let clientID: String
@@ -176,7 +179,8 @@ public actor GFNGamesClient {
             token: token,
             clientId: GFNEndpoints.gfnClientID,
             deviceId: GFNAuthClient.stableDeviceId(),
-            includeOrigin: true
+            includeOrigin: true,
+            streamer: "NVIDIA-CLASSIC"
         ) {
             req.setValue(v, forHTTPHeaderField: k)
         }
@@ -393,7 +397,8 @@ public actor GFNCloudMatchClient {
             token: token,
             clientId: GFNEndpoints.gfnClientID,
             deviceId: GFNAuthClient.stableDeviceId(),
-            includeOrigin: true
+            includeOrigin: true,
+            streamer: "NVIDIA-CLASSIC"
         ) {
             req.setValue(v, forHTTPHeaderField: k)
         }
@@ -456,7 +461,10 @@ public actor GFNCloudMatchClient {
         streamingBaseURL: String,
         quality: StreamQualityConfig
     ) async throws -> GFNSessionAllocation {
-        let base = streamingBaseURL.hasSuffix("/") ? String(streamingBaseURL.dropLast()) : streamingBaseURL
+        let preferredBase = streamingBaseURL.hasSuffix("/") ? String(streamingBaseURL.dropLast()) : streamingBaseURL
+        let defaultBase = GFNEndpoints.defaultStreamingURL.hasSuffix("/") ? String(GFNEndpoints.defaultStreamingURL.dropLast()) : GFNEndpoints.defaultStreamingURL
+        let bases = preferredBase == defaultBase ? [preferredBase] : [preferredBase, defaultBase]
+
         let clientID = UUID().uuidString
         let deviceID = GFNAuthClient.stableDeviceId()
         let dims = quality.resolution.dimensions
@@ -469,6 +477,7 @@ public actor GFNCloudMatchClient {
         case 6: (0x3F << 16) | 6
         default: 0
         }
+        let isDirectNVST = quality.transportPreference == .directLowLatency
 
         let displayData: Any = hdrEnabled == 1 ? [
             "desiredContentMaxLuminance": 1000,
@@ -511,7 +520,7 @@ public actor GFNCloudMatchClient {
                 "metaData": [
                     ["key": "SubSessionId", "value": UUID().uuidString],
                     ["key": "wssignaling", "value": "1"],
-                    ["key": "GSStreamerType", "value": quality.transportPreference == .directLowLatency ? "NVST" : "WebRTC"],
+                    ["key": "GSStreamerType", "value": isDirectNVST ? "NVST" : "WebRTC"],
                     ["key": "networkType", "value": "Unknown"],
                     ["key": "ClientImeSupport", "value": "0"],
                     ["key": "clientPhysicalResolution", "value": "{\"horizontalPixels\":\(dims.width),\"verticalPixels\":\(dims.height)}"],
@@ -524,7 +533,7 @@ public actor GFNCloudMatchClient {
                 "clientTimezoneOffset": TimeZone.current.secondsFromGMT() * 1000,
                 "enhancedStreamMode": 1,
                 "appLaunchMode": 1,
-                "secureRTSPSupported": true,
+                "secureRTSPSupported": isDirectNVST,
                 "partnerCustomData": "",
                 "accountLinked": true,
                 "enablePersistingInGameSettings": true,
@@ -545,17 +554,146 @@ public actor GFNCloudMatchClient {
             ],
         ]
 
-        var comps = URLComponents(string: "\(base)/v2/session")!
+        let bodyData = try JSONSerialization.data(withJSONObject: body)
+        let headers = gfnStandardHeaders(
+            token: token,
+            clientId: clientID,
+            deviceId: deviceID,
+            includeOrigin: true,
+            streamer: "NVIDIA-CLASSIC"
+        )
+
+        var lastError: Error?
+        for base in bases {
+            var comps = URLComponents(string: "\(base)/v2/session")!
+            comps.queryItems = [
+                URLQueryItem(name: "keyboardLayout", value: "en-US"),
+                URLQueryItem(name: "languageCode", value: "en_US"),
+            ]
+            var req = URLRequest(url: comps.url!)
+            req.httpMethod = "POST"
+            for (k, v) in headers {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            req.setValue("\(bodyData.count)", forHTTPHeaderField: "Content-Length")
+            req.httpBody = bodyData
+
+            do {
+                let (data, resp) = try await session.data(for: req)
+                let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? -1
+                if statusCode == 401 {
+                    let msg = String(data: data, encoding: .utf8) ?? "Unauthorized"
+                    throw GFNHTTPAuthError.unauthorized(detail: String(msg.prefix(140)))
+                }
+                if statusCode == 200 {
+                    return try Self.parseAllocation(
+                        data: data,
+                        base: base,
+                        clientID: clientID,
+                        deviceID: deviceID
+                    )
+                }
+
+                // Clean up any phantom session allocated despite non-200 HTTP status.
+                if let errRoot = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let sessObj = errRoot["session"] as? [String: Any],
+                   let phantomID = sessObj["sessionId"] as? String,
+                   !phantomID.isEmpty
+                {
+                    let phantom = GFNSessionAllocation(
+                        sessionId: phantomID,
+                        status: 0,
+                        streamingBaseURL: base,
+                        serverIP: "",
+                        signalingURL: "",
+                        rtspsEndpoints: [],
+                        gpuType: nil,
+                        queuePosition: nil,
+                        acceptedSdrHdrMode: 0,
+                        isInQueue: false,
+                        iceServers: [],
+                        mediaPort: nil,
+                        clientID: clientID,
+                        deviceID: deviceID
+                    )
+                    await stopSession(phantom, token: token)
+                }
+
+                let msg = Self.extractErrorDetail(from: data) ?? "HTTP \(statusCode)"
+                lastError = ProviderError.sessionFailed("CloudMatch session creation failed: \(msg)")
+            } catch let authErr as GFNHTTPAuthError {
+                throw authErr
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? ProviderError.sessionFailed("No CloudMatch endpoint was available.")
+    }
+
+    public func pollSession(_ current: GFNSessionAllocation, token: String) async throws -> GFNSessionAllocation {
+        let hostBase = current.serverIP.isEmpty ? current.streamingBaseURL : "https://\(current.serverIP)"
+        let cleanHostBase = hostBase.hasSuffix("/") ? String(hostBase.dropLast()) : hostBase
+        var req = URLRequest(url: URL(string: "\(cleanHostBase)/v2/session/\(current.sessionId)")!)
+        for (k, v) in gfnStandardHeaders(
+            token: token,
+            clientId: current.clientID,
+            deviceId: current.deviceID,
+            includeOrigin: false,
+            streamer: "WEBRTC"
+        ) {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        let (data, resp) = try await session.data(for: req)
+        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        if statusCode == 401 {
+            let msg = String(data: data, encoding: .utf8) ?? "Unauthorized"
+            throw GFNHTTPAuthError.unauthorized(detail: String(msg.prefix(140)))
+        }
+        guard statusCode == 200 else {
+            let msg = Self.extractErrorDetail(from: data) ?? "HTTP \(statusCode)"
+            throw ProviderError.sessionFailed("CloudMatch poll failed: \(msg)")
+        }
+        return try Self.parseAllocation(
+            data: data,
+            base: current.streamingBaseURL,
+            clientID: current.clientID,
+            deviceID: current.deviceID
+        )
+    }
+
+    public func claimSession(
+        _ current: GFNSessionAllocation,
+        appId: String,
+        token: String,
+        quality: StreamQualityConfig
+    ) async throws -> GFNSessionAllocation {
+        let hostBase = current.serverIP.isEmpty ? current.streamingBaseURL : "https://\(current.serverIP)"
+        let cleanHostBase = hostBase.hasSuffix("/") ? String(hostBase.dropLast()) : hostBase
+        var comps = URLComponents(string: "\(cleanHostBase)/v2/session/\(current.sessionId)")!
         comps.queryItems = [
             URLQueryItem(name: "keyboardLayout", value: "en-US"),
             URLQueryItem(name: "languageCode", value: "en_US"),
         ]
         var req = URLRequest(url: comps.url!)
-        req.httpMethod = "POST"
-        for (k, v) in gfnStandardHeaders(token: token, clientId: clientID, deviceId: deviceID, includeOrigin: true) {
+        req.httpMethod = "PUT"
+        for (k, v) in gfnStandardHeaders(
+            token: token,
+            clientId: current.clientID,
+            deviceId: current.deviceID,
+            includeOrigin: true,
+            streamer: "WEBRTC"
+        ) {
             req.setValue(v, forHTTPHeaderField: k)
         }
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let body = Self.buildClaimBody(
+            appId: appId,
+            deviceID: current.deviceID,
+            acceptedSdrHdrMode: current.acceptedSdrHdrMode,
+            audioChannels: quality.audioChannels.rawValue
+        )
+        let bodyData = try JSONSerialization.data(withJSONObject: body)
+        req.setValue("\(bodyData.count)", forHTTPHeaderField: "Content-Length")
+        req.httpBody = bodyData
 
         let (data, resp) = try await session.data(for: req)
         let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? -1
@@ -564,49 +702,166 @@ public actor GFNCloudMatchClient {
             throw GFNHTTPAuthError.unauthorized(detail: String(msg.prefix(140)))
         }
         guard statusCode == 200 else {
-            let msg = String(data: data, encoding: .utf8) ?? "HTTP \(statusCode)"
-            throw ProviderError.sessionFailed("CloudMatch session creation failed: \(msg)")
+            let msg = Self.extractErrorDetail(from: data) ?? "HTTP \(statusCode)"
+            throw ProviderError.sessionFailed("CloudMatch claim failed: \(msg)")
         }
-        return try parseAllocation(data: data, base: base, clientID: clientID, deviceID: deviceID)
+        return try Self.parseAllocation(
+            data: data,
+            base: current.streamingBaseURL,
+            clientID: current.clientID,
+            deviceID: current.deviceID
+        )
     }
 
-    public func pollSession(_ current: GFNSessionAllocation, token: String) async throws -> GFNSessionAllocation {
-        let hostBase = current.serverIP.isEmpty ? current.streamingBaseURL : "https://\(current.serverIP)"
-        var req = URLRequest(url: URL(string: "\(hostBase)/v2/session/\(current.sessionId)")!)
-        for (k, v) in gfnStandardHeaders(token: token, clientId: current.clientID, deviceId: current.deviceID, includeOrigin: false) {
-            req.setValue(v, forHTTPHeaderField: k)
+    public static func buildClaimBody(
+        appId: String?,
+        deviceID: String,
+        acceptedSdrHdrMode: Int,
+        audioChannels: Int = 2,
+        subSessionId: String = UUID().uuidString,
+        timezoneOffsetMs: Int = TimeZone.current.secondsFromGMT() * 1000
+    ) -> [String: Any] {
+        let surroundInfo: Int = switch audioChannels {
+        case 8: (0x63F << 16) | 8
+        case 6: (0x3F << 16) | 6
+        default: 0
         }
-        let (data, resp) = try await session.data(for: req)
-        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? -1
-        if statusCode == 401 {
-            let msg = String(data: data, encoding: .utf8) ?? "Unauthorized"
-            throw GFNHTTPAuthError.unauthorized(detail: String(msg.prefix(140)))
+        var requestData: [String: Any] = [
+            "audioMode": audioChannels,
+            "remoteControllersBitmap": 0,
+            "sdrHdrMode": acceptedSdrHdrMode,
+            "networkTestSessionId": NSNull(),
+            "availableSupportedControllers": [] as [Any],
+            "clientVersion": "30.0",
+            "deviceHashId": deviceID,
+            "internalTitle": NSNull(),
+            "clientPlatformName": "windows",
+            "metaData": [
+                ["key": "SubSessionId", "value": subSessionId],
+                ["key": "wssignaling", "value": "1"],
+                ["key": "GSStreamerType", "value": "WebRTC"],
+                ["key": "networkType", "value": "Unknown"],
+                ["key": "ClientImeSupport", "value": "0"],
+                ["key": "surroundAudioInfo", "value": "\(audioChannels)"],
+            ],
+            "surroundAudioInfo": surroundInfo,
+            "clientTimezoneOffset": timezoneOffsetMs,
+            "clientIdentification": "GFN-PC",
+            "parentSessionId": NSNull(),
+            "streamerVersion": 1,
+            "appLaunchMode": 1,
+            "sdkVersion": "1.0",
+            "enhancedStreamMode": 1,
+            "useOps": true,
+            "clientDisplayHdrCapabilities": NSNull(),
+            "accountLinked": true,
+            "partnerCustomData": "",
+            "enablePersistingInGameSettings": true,
+            "secureRTSPSupported": false,
+            "userAge": 26,
+        ]
+        if let appId, let appIdInt = Int(appId) {
+            requestData["appId"] = appIdInt
         }
-        guard statusCode == 200 else {
-            throw ProviderError.sessionFailed("CloudMatch poll failed (HTTP \(statusCode)).")
-        }
-        return try parseAllocation(data: data, base: current.streamingBaseURL, clientID: current.clientID, deviceID: current.deviceID)
+        return [
+            "action": 2,
+            "data": "RESUME",
+            "sessionRequestData": requestData,
+            "metaData": [] as [Any],
+        ]
     }
 
     public func stopSession(_ allocation: GFNSessionAllocation, token: String) async {
         let hostBase = allocation.serverIP.isEmpty ? allocation.streamingBaseURL : "https://\(allocation.serverIP)"
-        guard let url = URL(string: "\(hostBase)/v2/session/\(allocation.sessionId)") else { return }
+        let cleanHostBase = hostBase.hasSuffix("/") ? String(hostBase.dropLast()) : hostBase
+        guard let url = URL(string: "\(cleanHostBase)/v2/session/\(allocation.sessionId)") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "DELETE"
         req.timeoutInterval = 5
-        for (k, v) in gfnStandardHeaders(token: token, clientId: allocation.clientID, deviceId: allocation.deviceID, includeOrigin: false) {
+        for (k, v) in gfnStandardHeaders(
+            token: token,
+            clientId: allocation.clientID,
+            deviceId: allocation.deviceID,
+            includeOrigin: false,
+            streamer: "WEBRTC"
+        ) {
             req.setValue(v, forHTTPHeaderField: k)
         }
         _ = try? await session.data(for: req)
     }
 
-    private func parseAllocation(data: Data, base: String, clientID: String, deviceID: String) throws -> GFNSessionAllocation {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let sessionObj = root["session"] as? [String: Any],
+    public static func normalizedRigHost(_ value: String?) -> String? {
+        guard let host = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !host.isEmpty,
+              !host.hasPrefix(".")
+        else { return nil }
+        return host
+    }
+
+    public static func hostFromResourcePath(_ resourcePath: String?) -> String? {
+        guard let resourcePath, !resourcePath.isEmpty, !resourcePath.hasPrefix("/") else { return nil }
+        return normalizedRigHost(URL(string: resourcePath)?.host)
+    }
+
+    public static func resolveSignalingURL(serverIP: String, resourcePath: String) -> String {
+        if resourcePath.hasPrefix("rtsps://") || resourcePath.hasPrefix("rtsp://") {
+            let withoutScheme = resourcePath.hasPrefix("rtsps://")
+                ? String(resourcePath.dropFirst("rtsps://".count))
+                : String(resourcePath.dropFirst("rtsp://".count))
+            let host = withoutScheme.components(separatedBy: ":").first?.components(separatedBy: "/").first
+            if let validHost = normalizedRigHost(host) {
+                return "wss://\(validHost)/nvst/"
+            }
+        }
+        if resourcePath.hasPrefix("wss://") {
+            return resourcePath
+        }
+        guard let cleanServerIP = normalizedRigHost(serverIP) else {
+            return ""
+        }
+        if resourcePath.hasPrefix("/") {
+            return "wss://\(cleanServerIP):443\(resourcePath)"
+        }
+        return "wss://\(cleanServerIP):443/nvst/"
+    }
+
+    private static func validateRequestStatus(in root: [String: Any], context: String) throws {
+        guard let status = root["requestStatus"] as? [String: Any],
+              let code = status["statusCode"] as? Int
+        else { return }
+        if code != 1 {
+            let desc = (status["statusDescription"] as? String) ?? "Unknown CloudMatch error"
+            throw ProviderError.sessionFailed("\(context) rejected by NVIDIA (code \(code)): \(desc)")
+        }
+    }
+
+    private static func extractErrorDetail(from data: Data) -> String? {
+        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let status = root["requestStatus"] as? [String: Any],
+           let desc = status["statusDescription"] as? String,
+           !desc.isEmpty
+        {
+            if let code = status["statusCode"] as? Int {
+                return "\(desc) (code \(code))"
+            }
+            return desc
+        }
+        guard let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        return String(raw.prefix(200))
+    }
+
+    public static func parseAllocation(data: Data, base: String, clientID: String, deviceID: String) throws -> GFNSessionAllocation {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw ProviderError.sessionFailed("Malformed CloudMatch response.")
+        }
+        try validateRequestStatus(in: root, context: "CloudMatch")
+        guard let sessionObj = root["session"] as? [String: Any],
               let sessionId = sessionObj["sessionId"] as? String,
               let status = sessionObj["status"] as? Int
         else {
-            throw ProviderError.sessionFailed("Malformed CloudMatch response.")
+            throw ProviderError.sessionFailed("Malformed CloudMatch response: missing session payload.")
         }
 
         let connections = sessionObj["connectionInfo"] as? [[String: Any]] ?? []
@@ -614,18 +869,14 @@ public actor GFNCloudMatchClient {
         let mediaConn = connections.first { ($0["usage"] as? Int) == 2 || ($0["usage"] as? Int) == 17 }
         let ctrlInfo = sessionObj["sessionControlInfo"] as? [String: Any]
 
-        let serverIP = extractIP(sigConn?["ip"]) ?? extractIP(ctrlInfo?["ip"]) ?? ""
-        let rtspsEndpoints = Self.extractRTSPSEndpoints(connections: connections, fallbackHost: serverIP)
+        let sigHost = normalizedRigHost(extractIP(sigConn?["ip"]))
+            ?? hostFromResourcePath(sigConn?["resourcePath"] as? String)
+        let ctrlHost = normalizedRigHost(extractIP(ctrlInfo?["ip"]))
+        let serverIP = sigHost ?? ctrlHost ?? ""
+
+        let rtspsEndpoints = extractRTSPSEndpoints(connections: connections, fallbackHost: serverIP)
         let resourcePath = sigConn?["resourcePath"] as? String ?? "/nvst/"
-        let signalingURL: String = if resourcePath.hasPrefix("wss://") {
-            resourcePath
-        } else if resourcePath.hasPrefix("/") && !serverIP.isEmpty {
-            "wss://\(serverIP):443\(resourcePath)"
-        } else if !serverIP.isEmpty {
-            "wss://\(serverIP):443/nvst/"
-        } else {
-            ""
-        }
+        let signalingURL = resolveSignalingURL(serverIP: serverIP, resourcePath: resourcePath)
 
         var iceConfigs: [GFNIceServerConfig] = []
         if let iceContainer = sessionObj["iceServerConfiguration"] as? [String: Any],
@@ -652,6 +903,10 @@ public actor GFNCloudMatchClient {
 
         let queuePos = (sessionObj["queuePosition"] as? Int)
             ?? ((sessionObj["seatSetupInfo"] as? [String: Any])?["queuePosition"] as? Int)
+            ?? ((sessionObj["sessionProgress"] as? [String: Any])?["queuePosition"] as? Int)
+            ?? ((sessionObj["progressInfo"] as? [String: Any])?["queuePosition"] as? Int)
+        let acceptedSdrHdrMode = ((sessionObj["monitorSettings"] as? [[String: Any]])?.first?["sdrHdrMode"] as? Int) ?? 0
+        let isInQueue = (queuePos ?? 0) > 0
 
         return GFNSessionAllocation(
             sessionId: sessionId,
@@ -662,6 +917,8 @@ public actor GFNCloudMatchClient {
             rtspsEndpoints: rtspsEndpoints,
             gpuType: sessionObj["gpuType"] as? String,
             queuePosition: queuePos,
+            acceptedSdrHdrMode: acceptedSdrHdrMode,
+            isInQueue: isInQueue,
             iceServers: iceConfigs,
             mediaPort: mediaConn?["port"] as? Int,
             clientID: clientID,
@@ -674,7 +931,7 @@ public actor GFNCloudMatchClient {
         var fallback: [String] = []
         var seen = Set<String>()
         for entry in connections {
-            guard let host = entry["ip"] as? String, !host.isEmpty, host != "0.0.0.0" else { continue }
+            guard let host = entry["ip"] as? String, !host.isEmpty, host != "0.0.0.0", !host.hasPrefix(".") else { continue }
             let port = (entry["port"] as? Int) ?? 322
             guard port > 0, port < 65536 else { continue }
             let endpoint = "rtsps://\(host):\(port)"
@@ -695,7 +952,7 @@ public actor GFNCloudMatchClient {
         return ordered
     }
 
-    private func extractIP(_ raw: Any?) -> String? {
+    private static func extractIP(_ raw: Any?) -> String? {
         if let s = raw as? String, !s.isEmpty { return s }
         if let arr = raw as? [String], let first = arr.first, !first.isEmpty { return first }
         if let dict = raw as? [String: Any], let v = dict["value"] { return extractIP(v) }

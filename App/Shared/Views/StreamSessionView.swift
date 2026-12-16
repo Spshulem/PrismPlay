@@ -26,6 +26,10 @@ public struct StreamSessionView: View {
             }
             #endif
 
+            if !model.isSelfTestActive {
+                sessionStatusOverlay
+            }
+
             VStack {
                 HStack(alignment: .top) {
                     if model.showTelemetryHUD {
@@ -48,6 +52,100 @@ public struct StreamSessionView: View {
                 .padding(8)
         }
         #endif
+    }
+
+    @ViewBuilder
+    private var sessionStatusOverlay: some View {
+        let providerState = model.registry.activeProvider?.sessionState
+        let failedMessage: String? = if let err = model.streamErrorMessage, !err.isEmpty {
+            err
+        } else if case let .failed(msg) = providerState {
+            msg
+        } else {
+            nil
+        }
+
+        if let err = failedMessage {
+            VStack(spacing: 16) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 36))
+                    .foregroundStyle(.orange)
+
+                Text(model.activeStreamItem?.title ?? "Stream Failed")
+                    .font(.title3.bold())
+                    .multilineTextAlignment(.center)
+
+                Text(err)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+
+                VStack(spacing: 10) {
+                    if model.activeStreamProviderID != nil && model.activeStreamItem != nil {
+                        Button {
+                            Task { await model.retryActiveStream() }
+                        } label: {
+                            Label("Retry", systemImage: "arrow.clockwise")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .prismProminentGlassButton()
+
+                        if model.qualityConfig.resolution != .p1080
+                            || model.qualityConfig.frameRate != .fps60
+                            || model.qualityConfig.colorMode != .sdr8Bit
+                            || model.qualityConfig.transportPreference != .webrtc
+                        {
+                            Button {
+                                Task { await model.retryActiveStreamSafeProfile() }
+                            } label: {
+                                Label("Try 1080p 60Hz SDR (WebRTC)", systemImage: "dial.low")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .prismSecondaryGlassButton()
+                        }
+                    }
+
+                    Button("Close", role: .destructive) {
+                        Task { await model.stopActiveStream() }
+                    }
+                    .prismSecondaryGlassButton()
+                }
+            }
+            .padding(24)
+            .frame(maxWidth: 460)
+            .foregroundStyle(.white)
+            .prismGlassCard(cornerRadius: 22)
+            .padding(24)
+        } else if providerState != .streaming {
+            VStack(spacing: 14) {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+
+                Text(model.activeStreamItem?.title ?? "Starting Stream…")
+                    .font(.title3.bold())
+                    .multilineTextAlignment(.center)
+
+                Text(providerState?.displayText ?? "Initializing session…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+
+                badge("\(model.qualityConfig.resolution.displayName) · \(model.qualityConfig.frameRate.displayName) · \(model.qualityConfig.colorMode.bitDepth)-bit")
+
+                Button("Cancel", role: .cancel) {
+                    Task { await model.stopActiveStream() }
+                }
+                .prismSecondaryGlassButton()
+                .padding(.top, 4)
+            }
+            .padding(24)
+            .frame(maxWidth: 420)
+            .foregroundStyle(.white)
+            .prismGlassCard(cornerRadius: 22)
+            .padding(24)
+        }
     }
 
     private var telemetryHUD: some View {

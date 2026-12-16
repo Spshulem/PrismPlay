@@ -48,12 +48,16 @@ public final class AppViewModel {
 
     public private(set) var isPresentingStream = false
     public private(set) var isSelfTestActive = false
+    public private(set) var activeStreamProviderID: ProviderID?
+    public private(set) var activeStreamItem: CatalogItem?
+    public private(set) var streamErrorMessage: String?
     public private(set) var liveMetrics = StreamMetrics()
     public var showTelemetryHUD = true
     public var showVirtualGamepad = false
 
     private let qualityDefaultsKey = "prismplay.qualityConfig.v1"
     private let favoritesDefaultsKey = "prismplay.favorites.v1"
+    private var streamStartTask: Task<Void, Never>?
 
     public init() {
         let reg = ProviderRegistry()
@@ -306,12 +310,20 @@ public final class AppViewModel {
     }
 
     public func startStream(providerID: ProviderID, item: CatalogItem) async {
+        streamStartTask?.cancel()
+        streamStartTask = nil
+        lastErrorMessage = nil
+        streamErrorMessage = nil
+        activeStreamProviderID = providerID
+        activeStreamItem = item
+        isSelfTestActive = false
+
         guard let renderer else {
-            lastErrorMessage = "Metal rendering device unavailable on this platform."
+            streamErrorMessage = "Metal rendering device unavailable on this platform."
+            isPresentingStream = true
             return
         }
-        lastErrorMessage = nil
-        isSelfTestActive = false
+
         renderer.setSelfTestEnabled(false)
         renderer.configure(quality: qualityConfig)
         isPresentingStream = true
@@ -320,21 +332,47 @@ public final class AppViewModel {
             inputHub.setPointerLocked(true)
         }
 
-        do {
-            try await registry.startSession(
-                providerID: providerID,
-                item: item,
-                quality: qualityConfig,
-                videoSink: renderer,
-                inputSource: inputHub
-            )
-        } catch {
-            lastErrorMessage = error.localizedDescription
-            await stopActiveStream()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.registry.startSession(
+                    providerID: providerID,
+                    item: item,
+                    quality: self.qualityConfig,
+                    videoSink: renderer,
+                    inputSource: self.inputHub
+                )
+            } catch is CancellationError {
+                // Cancelled intentionally by user or newer launch
+            } catch {
+                self.streamErrorMessage = error.localizedDescription
+            }
         }
+        streamStartTask = task
+        await task.value
+    }
+
+    public func retryActiveStream() async {
+        guard let providerID = activeStreamProviderID,
+              let item = activeStreamItem
+        else { return }
+        await startStream(providerID: providerID, item: item)
+    }
+
+    public func retryActiveStreamSafeProfile() async {
+        qualityConfig.resolution = .p1080
+        qualityConfig.frameRate = .fps60
+        qualityConfig.colorMode = .sdr8Bit
+        qualityConfig.transportPreference = .webrtc
+        await retryActiveStream()
     }
 
     public func startSelfTest() {
+        streamStartTask?.cancel()
+        streamStartTask = nil
+        streamErrorMessage = nil
+        activeStreamProviderID = nil
+        activeStreamItem = nil
         guard let renderer else {
             lastErrorMessage = "Metal rendering device unavailable."
             return
@@ -347,12 +385,17 @@ public final class AppViewModel {
     }
 
     public func stopActiveStream() async {
+        streamStartTask?.cancel()
+        streamStartTask = nil
         inputHub.setPointerLocked(false)
         if isSelfTestActive {
             renderer?.setSelfTestEnabled(false)
             isSelfTestActive = false
         }
         await registry.stopActiveSession()
+        streamErrorMessage = nil
+        activeStreamProviderID = nil
+        activeStreamItem = nil
         isPresentingStream = false
         showVirtualGamepad = false
     }

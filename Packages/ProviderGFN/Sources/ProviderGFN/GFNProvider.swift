@@ -216,13 +216,16 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         videoSink: any VideoFrameSink,
         inputSource: any InputEventSource
     ) async throws {
-        await stopSession()
+        if activeAllocation != nil || signaling != nil || nvstClient != nil || peerConnection != nil {
+            await stopSession()
+        }
         qualityConfig = quality
         activeVideoSink = videoSink
         activeInputSource = inputSource
 
         await MainActor.run { sessionState = .authenticating }
         let launchAppId = item.metadata["launchAppId"] ?? item.id
+        gfnLog.info("Starting GFN session for appId=\(launchAppId) title=\(item.title)")
 
         await MainActor.run { sessionState = .allocating(status: "Requesting cloud rig…") }
         let (tokens, initialAllocation) = try await withServiceToken { session -> (GFNSessionTokens, GFNSessionAllocation) in
@@ -240,11 +243,17 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         var allocation = initialAllocation
         activeAllocation = allocation
 
+        var nonQueuePolls = 0
         while allocation.status != 2 && allocation.status != 3 {
             try Task.checkCancellation()
             if let q = allocation.queuePosition, q > 0 {
+                nonQueuePolls = 0
                 await MainActor.run { sessionState = .queued(position: q, etaSeconds: nil) }
             } else {
+                nonQueuePolls += 1
+                if nonQueuePolls > 120 {
+                    throw ProviderError.sessionFailed("Timed out waiting for NVIDIA rig allocation (status \(allocation.status)).")
+                }
                 await MainActor.run { sessionState = .allocating(status: "Preparing rig…") }
             }
             try await Task.sleep(for: .seconds(1.5))
@@ -255,13 +264,46 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
             activeAllocation = allocation
         }
 
+        let prefersDirectNVST = quality.transportPreference == .directLowLatency
+        if !prefersDirectNVST {
+            await MainActor.run { sessionState = .allocating(status: "Claiming WebRTC stream…") }
+            allocation = try await withServiceToken { session in
+                activeToken = session.serviceToken
+                return try await cloudMatch.claimSession(
+                    allocation,
+                    appId: launchAppId,
+                    token: session.serviceToken,
+                    quality: quality
+                )
+            }
+            activeAllocation = allocation
+
+            var claimPolls = 0
+            while allocation.status != 2 && allocation.status != 3 {
+                try Task.checkCancellation()
+                if let q = allocation.queuePosition, q > 0 {
+                    claimPolls = 0
+                    await MainActor.run { sessionState = .queued(position: q, etaSeconds: nil) }
+                } else {
+                    claimPolls += 1
+                    if claimPolls > 60 {
+                        throw ProviderError.sessionFailed("Timed out claiming WebRTC transport (status \(allocation.status)).")
+                    }
+                    await MainActor.run { sessionState = .allocating(status: "Finalizing stream connection…") }
+                }
+                try await Task.sleep(for: .seconds(1.2))
+                allocation = try await withServiceToken { session in
+                    activeToken = session.serviceToken
+                    return try await cloudMatch.pollSession(allocation, token: session.serviceToken)
+                }
+                activeAllocation = allocation
+            }
+        }
+
         await MainActor.run { sessionState = .connecting }
         await MainActor.run {
             StreamAudioCoordinator.shared.configureForStreaming(enableMicrophone: quality.enableMicrophone)
         }
-
-        let prefersDirectNVST = quality.transportPreference == .directLowLatency
-            || (quality.transportPreference == .auto && allocation.signalingURL.isEmpty && !allocation.rtspsEndpoints.isEmpty)
 
         if prefersDirectNVST {
             let targetEndpoint = allocation.rtspsEndpoints.first ?? (!allocation.serverIP.isEmpty ? "rtsps://\(allocation.serverIP):322" : "")
@@ -285,9 +327,10 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         }
 
         guard !allocation.signalingURL.isEmpty else {
-            throw ProviderError.sessionFailed("CloudMatch did not return a signaling endpoint.")
+            throw ProviderError.sessionFailed("CloudMatch did not return a signaling endpoint (serverIP: '\(allocation.serverIP)').")
         }
 
+        gfnLog.info("Connecting GFN signaling: \(allocation.signalingURL)")
         let sig = GFNSignalingClient(
             signalingURL: allocation.signalingURL,
             sessionId: allocation.sessionId,
@@ -346,8 +389,11 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
             peerConnection?.add(ice) { _ in }
         case let .disconnected(reason):
             Task { @MainActor in
-                if case .streaming = sessionState {
-                    sessionState = .failed(reason)
+                switch sessionState {
+                case .authenticating, .allocating, .queued, .connecting, .streaming, .reconnecting:
+                    sessionState = .failed("Signaling disconnected: \(reason)")
+                case .idle, .failed, .ended:
+                    break
                 }
             }
         }
@@ -522,6 +568,14 @@ extension GFNProvider: LKRTCPeerConnectionDelegate, LKRTCDataChannelDelegate {
         if newState == .connected || newState == .completed {
             Task { @MainActor in
                 sessionState = .streaming
+            }
+        } else if newState == .failed || newState == .disconnected {
+            Task { @MainActor in
+                if case .streaming = sessionState {
+                    sessionState = .failed("WebRTC connection lost (ICE \(newState.rawValue)).")
+                } else if case .connecting = sessionState {
+                    sessionState = .failed("WebRTC connection failed (ICE \(newState.rawValue)).")
+                }
             }
         }
     }
