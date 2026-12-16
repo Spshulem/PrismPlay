@@ -196,6 +196,60 @@ public struct MainShellView: View {
 
     private var nativeSplitShell: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
+            #if os(macOS)
+            List(selection: Binding<AppNavigationTab?>(
+                get: { model.selectedTab },
+                set: { if let tab = $0 { model.selectedTab = tab } }
+            )) {
+                Section("Overview") {
+                    Label("Home Hub", systemImage: "square.grid.2x2")
+                        .tag(AppNavigationTab.home)
+                    Label("5K / HDR Video Lab", systemImage: "sparkles.tv")
+                        .tag(AppNavigationTab.videoLab)
+                }
+
+                Section("Streaming Providers") {
+                    ForEach(model.visibleProviders, id: \.descriptor.id) { provider in
+                        providerRowLabel(provider)
+                            .tag(AppNavigationTab.provider(provider.descriptor.id))
+                            .contextMenu {
+                                Button("Open \(provider.descriptor.displayName)") {
+                                    model.selectedTab = .provider(provider.descriptor.id)
+                                }
+                                if provider.descriptor.supportsCatalog {
+                                    Button("Refresh Catalog") {
+                                        Task { await model.refreshCatalog(for: provider.descriptor.id) }
+                                    }
+                                }
+                                if provider.authState.isSignedIn {
+                                    Divider()
+                                    Button("Sign Out", role: .destructive) {
+                                        Task { await model.signOut(for: provider.descriptor.id) }
+                                    }
+                                }
+                            }
+                    }
+                    Button {
+                        model.presentOnboarding(startingAt: .services)
+                    } label: {
+                        Label("Customize Services…", systemImage: "slider.horizontal.3")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Section("App") {
+                    Label("Settings & About", systemImage: "gearshape")
+                        .tag(AppNavigationTab.settings)
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 210, ideal: 232, max: 280)
+            .safeAreaInset(edge: .bottom) {
+                macSidebarFooter
+            }
+            .navigationTitle(AppBrandInfo.appName)
+            #else
             List {
                 Section("Overview") {
                     navButton("Home Hub", systemImage: "square.grid.2x2", tab: .home)
@@ -220,11 +274,40 @@ public struct MainShellView: View {
                 }
             }
             .navigationTitle(AppBrandInfo.appName)
+            #endif
         } detail: {
             detailContent(for: model.selectedTab)
         }
         .navigationSplitViewStyle(.balanced)
     }
+
+    #if os(macOS)
+    private var macSidebarFooter: some View {
+        let controllerCount = model.inputHub.connectedControllerNames.count
+        let caps = model.hardwareCapabilities
+        return VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                Image(systemName: controllerCount > 0 ? "gamecontroller.fill" : "gamecontroller")
+                    .foregroundStyle(controllerCount > 0 ? .green : .secondary)
+                    .font(.caption)
+                Text(controllerCount > 0
+                    ? (model.inputHub.connectedControllerNames.first ?? "\(controllerCount) Controller")
+                    : "No Controller")
+                    .font(.caption)
+                    .foregroundStyle(controllerCount > 0 ? .primary : .secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("\(caps.maxDisplayRefreshRate)Hz\(caps.supportsHDRDisplay ? " · HDR" : "")")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.bar)
+        }
+    }
+    #endif
 
     private func navButton(_ title: String, systemImage: String, tab: AppNavigationTab) -> some View {
         Button {

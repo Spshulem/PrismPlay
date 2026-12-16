@@ -1,10 +1,14 @@
 import PrismCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 public struct PrismGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     let shape: S
     let tint: Color?
     let interactive: Bool
+    let isDesktopCard: Bool
 
     public func body(content: Content) -> some View {
         #if os(visionOS)
@@ -27,8 +31,46 @@ public struct PrismGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
                     shape.fill(tint.opacity(0.08))
                 }
             }
+        #elseif os(macOS)
+        if isDesktopCard {
+            content
+                .background {
+                    shape
+                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.62))
+                        .overlay {
+                            if let tint {
+                                shape.fill(tint.opacity(0.06))
+                            }
+                        }
+                }
+                .overlay {
+                    shape.strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+                }
+        } else if #available(macOS 26.0, *) {
+            content
+                .glassEffect(
+                    interactive ? .regular.interactive() : .regular,
+                    in: shape
+                )
+                .background {
+                    if let tint {
+                        shape.fill(tint.opacity(0.08))
+                    }
+                }
+        } else {
+            content
+                .background(.regularMaterial, in: shape)
+                .overlay {
+                    shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+                }
+                .background {
+                    if let tint {
+                        shape.fill(tint.opacity(0.08))
+                    }
+                }
+        }
         #else
-        if #available(iOS 26.0, macOS 26.0, *) {
+        if #available(iOS 26.0, *) {
             content
                 .glassEffect(
                     interactive ? .regular.interactive() : .regular,
@@ -61,7 +103,8 @@ public extension View {
             PrismGlassSurfaceModifier(
                 shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
                 tint: tint,
-                interactive: interactive
+                interactive: interactive,
+                isDesktopCard: true
             )
         )
     }
@@ -71,9 +114,19 @@ public extension View {
             PrismGlassSurfaceModifier(
                 shape: Capsule(),
                 tint: tint,
-                interactive: interactive
+                interactive: interactive,
+                isDesktopCard: false
             )
         )
+    }
+
+    @ViewBuilder
+    func prismDesktopHoverHighlight(cornerRadius: CGFloat = 12) -> some View {
+        #if os(macOS)
+        modifier(PrismDesktopHoverHighlightModifier(cornerRadius: cornerRadius))
+        #else
+        self
+        #endif
     }
 
     @ViewBuilder
@@ -153,3 +206,30 @@ public struct PrismStatusBadge: View {
         .background(tint.opacity(0.14), in: Capsule())
     }
 }
+
+#if os(macOS)
+private struct PrismDesktopHoverHighlightModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .overlay {
+                if isHovered {
+                    shape
+                        .fill(Color.accentColor.opacity(0.08))
+                        .overlay {
+                            shape.strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                        }
+                        .allowsHitTesting(false)
+                }
+            }
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) {
+                    isHovered = hovering
+                }
+            }
+    }
+}
+#endif

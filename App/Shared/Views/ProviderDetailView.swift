@@ -1,6 +1,14 @@
 import PrismCore
 import ProviderGFN
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
+
+private enum MacCatalogLayout: String {
+    case grid
+    case list
+}
 
 public enum ProviderViewMode: String, CaseIterable, Identifiable {
     case webPortal
@@ -22,6 +30,15 @@ public struct ProviderDetailView: View {
     @Bindable var model: AppViewModel
     public let providerID: ProviderID
     @State private var displayMode: ProviderViewMode = .nativeLibrary
+    @State private var macCatalogLayout: MacCatalogLayout = {
+        if let raw = UserDefaults.standard.string(forKey: "prismplay.macCatalogLayout"),
+           let layout = MacCatalogLayout(rawValue: raw)
+        {
+            return layout
+        }
+        return .grid
+    }()
+    @State private var hoveredItemID: String?
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -129,6 +146,14 @@ public struct ProviderDetailView: View {
             .toolbar(isPortalFullScreen ? .hidden : .automatic)
             #endif
             .toolbar {
+                #if os(macOS)
+                if !portalOnly {
+                    ToolbarItem(placement: .principal) {
+                        modePicker
+                            .frame(minWidth: 260, maxWidth: 320)
+                    }
+                }
+                #endif
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         model.fullScreenPortalProviderID = providerID
@@ -168,6 +193,32 @@ public struct ProviderDetailView: View {
                 await model.refreshCatalog(for: providerID)
             }
             .toolbar {
+                #if os(macOS)
+                if !portalOnly {
+                    ToolbarItem(placement: .principal) {
+                        modePicker
+                            .frame(minWidth: 260, maxWidth: 320)
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Picker("Layout", selection: Binding(
+                        get: { macCatalogLayout },
+                        set: { newValue in
+                            macCatalogLayout = newValue
+                            UserDefaults.standard.set(newValue.rawValue, forKey: "prismplay.macCatalogLayout")
+                        }
+                    )) {
+                        Image(systemName: "square.grid.2x2")
+                            .tag(MacCatalogLayout.grid)
+                            .help("Grid View")
+                        Image(systemName: "list.bullet")
+                            .tag(MacCatalogLayout.list)
+                            .help("List View")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 78)
+                }
+                #endif
                 if supportsPortal {
                     ToolbarItem(placement: .primaryAction) {
                         Button {
@@ -187,6 +238,10 @@ public struct ProviderDetailView: View {
                             Label("Refresh", systemImage: "arrow.clockwise")
                         }
                     }
+                    #if os(macOS)
+                    .keyboardShortcut("r", modifiers: .command)
+                    .help("Refresh Catalog (⌘R)")
+                    #endif
                 }
             }
         }
@@ -195,6 +250,15 @@ public struct ProviderDetailView: View {
     @ViewBuilder
     private func pinnedHeaderBar(_ provider: any StreamingProvider, compact: Bool) -> some View {
         let portalOnly = Self.isWebPortalOnly(provider)
+        #if os(macOS)
+        if compact, let gfn = provider as? GFNProvider, gfn.authState.isSignedIn, !gfn.availableServerZones.isEmpty {
+            VStack(spacing: 8) {
+                gfnOptionsStrip(gfn)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+        }
+        #else
         VStack(spacing: 8) {
             if !portalOnly {
                 modePicker
@@ -205,6 +269,7 @@ public struct ProviderDetailView: View {
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
+        #endif
     }
 
     @ViewBuilder
@@ -290,6 +355,38 @@ public struct ProviderDetailView: View {
     private func headerCard(_ provider: any StreamingProvider, hostManager: (any HostManagementCapability)?) -> some View {
         let d = provider.descriptor
         let accent = Color(hex: d.accentHex)
+        #if os(macOS)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                ProviderBrandIcon(providerID: d.id, size: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(d.displayName)
+                            .font(.title3.bold())
+                        statusBadges(provider)
+                    }
+                    Text(d.subtitle)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 12)
+                headerActionButtons(provider, hostManager: hostManager)
+                if provider.authState.isSignedIn {
+                    Button("Sign Out", role: .destructive) {
+                        Task { await model.signOut(for: providerID) }
+                    }
+                    .prismSecondaryGlassButton()
+                }
+            }
+
+            Text(d.disclaimer)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .prismGlassCard(cornerRadius: 12, tint: accent)
+        #else
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
                 ProviderBrandIcon(providerID: d.id, size: 48)
@@ -327,6 +424,7 @@ public struct ProviderDetailView: View {
         }
         .padding(16)
         .prismGlassCard(cornerRadius: 18, tint: accent)
+        #endif
     }
 
     @ViewBuilder
@@ -438,11 +536,7 @@ public struct ProviderDetailView: View {
             )
             .frame(maxWidth: .infinity, minHeight: 220)
         } else {
-            LazyVGrid(columns: gridColumns, spacing: 12) {
-                ForEach(favs) { item in
-                    catalogCard(item)
-                }
-            }
+            itemsContainer(favs)
         }
     }
 
@@ -455,8 +549,22 @@ public struct ProviderDetailView: View {
             ContentUnavailableView(
                 provider.descriptor.supportsConsoleTargets ? "No Hosts or Consoles Ready" : "No Matching Titles",
                 systemImage: "tray",
-                description: Text("Try another search query, tap Refresh, or browse directly in Web Portal above.")
+                description: Text("Try another search query, click Refresh (⌘R), or switch to Web Portal above.")
             )
+        } else {
+            itemsContainer(items)
+        }
+    }
+
+    @ViewBuilder
+    private func itemsContainer(_ items: [CatalogItem]) -> some View {
+        #if os(macOS)
+        if macCatalogLayout == .list {
+            LazyVStack(spacing: 6) {
+                ForEach(items) { item in
+                    catalogListRow(item)
+                }
+            }
         } else {
             LazyVGrid(columns: gridColumns, spacing: 12) {
                 ForEach(items) { item in
@@ -464,10 +572,18 @@ public struct ProviderDetailView: View {
                 }
             }
         }
+        #else
+        LazyVGrid(columns: gridColumns, spacing: 12) {
+            ForEach(items) { item in
+                catalogCard(item)
+            }
+        }
+        #endif
     }
 
     private func catalogCard(_ item: CatalogItem) -> some View {
         let starred = model.isFavorite(item)
+        let isHovered = hoveredItemID == item.id
         return VStack(alignment: .leading, spacing: 10) {
             ZStack(alignment: .topTrailing) {
                 if let art = item.artworkURL {
@@ -481,9 +597,9 @@ public struct ProviderDetailView: View {
                     }
                     .frame(height: 118)
                     .frame(maxWidth: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 } else {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(.quaternary.opacity(0.45))
                         .frame(height: 60)
                         .overlay {
@@ -491,6 +607,21 @@ public struct ProviderDetailView: View {
                                 .foregroundStyle(.secondary)
                         }
                 }
+
+                #if os(macOS)
+                if isHovered && item.artworkURL != nil {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(.black.opacity(0.32))
+                        .frame(height: 118)
+                        .overlay {
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 36))
+                                .foregroundStyle(.white)
+                                .shadow(radius: 4)
+                        }
+                        .allowsHitTesting(false)
+                }
+                #endif
 
                 Button {
                     model.toggleFavorite(item)
@@ -521,6 +652,109 @@ public struct ProviderDetailView: View {
             .prismProminentGlassButton()
         }
         .padding(12)
-        .prismGlassCard(cornerRadius: 16, interactive: false)
+        .prismGlassCard(cornerRadius: 14, interactive: false)
+        .prismDesktopHoverHighlight(cornerRadius: 14)
+        #if os(macOS)
+        .onHover { hovered in
+            hoveredItemID = hovered ? item.id : (hoveredItemID == item.id ? nil : hoveredItemID)
+        }
+        .onTapGesture(count: 2) {
+            Task { await model.startStream(providerID: providerID, item: item) }
+        }
+        .contextMenu {
+            itemContextMenu(item, isFavorite: starred)
+        }
+        #endif
     }
+
+    #if os(macOS)
+    private func catalogListRow(_ item: CatalogItem) -> some View {
+        let starred = model.isFavorite(item)
+        return HStack(spacing: 12) {
+            if let art = item.artworkURL {
+                AsyncImage(url: art) { phase in
+                    switch phase {
+                    case let .success(image):
+                        image.resizable().scaledToFill()
+                    default:
+                        Rectangle().fill(.quaternary)
+                    }
+                }
+                .frame(width: 68, height: 38)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(.quaternary.opacity(0.45))
+                    .frame(width: 68, height: 38)
+                    .overlay {
+                        Image(systemName: item.isConsoleTarget ? "gamecontroller" : "rectangle.on.rectangle.angled")
+                            .foregroundStyle(.secondary)
+                    }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.body.weight(.semibold))
+                    .lineLimit(1)
+                Text(item.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                model.toggleFavorite(item)
+            } label: {
+                Image(systemName: starred ? "star.fill" : "star")
+                    .foregroundStyle(starred ? .yellow : .secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(starred ? "Remove from Favorites" : "Save to Favorites")
+
+            Button {
+                Task { await model.startStream(providerID: providerID, item: item) }
+            } label: {
+                Label(item.isConsoleTarget ? "Connect" : "Stream", systemImage: "play.fill")
+            }
+            .prismProminentGlassButton()
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .prismGlassCard(cornerRadius: 10, interactive: false)
+        .prismDesktopHoverHighlight(cornerRadius: 10)
+        .onTapGesture(count: 2) {
+            Task { await model.startStream(providerID: providerID, item: item) }
+        }
+        .contextMenu {
+            itemContextMenu(item, isFavorite: starred)
+        }
+    }
+
+    @ViewBuilder
+    private func itemContextMenu(_ item: CatalogItem, isFavorite: Bool) -> some View {
+        Button {
+            Task { await model.startStream(providerID: providerID, item: item) }
+        } label: {
+            Label(item.isConsoleTarget ? "Connect Now" : "Stream Now", systemImage: "play.fill")
+        }
+
+        Button {
+            model.toggleFavorite(item)
+        } label: {
+            Label(isFavorite ? "Remove from Favorites" : "Add to Favorites", systemImage: isFavorite ? "star.slash" : "star")
+        }
+
+        Divider()
+
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(item.title, forType: .string)
+        } label: {
+            Label("Copy Title", systemImage: "doc.on.doc")
+        }
+    }
+    #endif
 }

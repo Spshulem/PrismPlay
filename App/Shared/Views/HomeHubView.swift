@@ -23,8 +23,31 @@ public struct HomeHubView: View {
                 }
                 providerGridSection(title: "Your Services", providers: sortedProviders)
             }
+            #if os(macOS)
+            .padding(20)
+            #else
             .padding()
+            #endif
         }
+        #if os(macOS)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    model.selectedTab = .videoLab
+                } label: {
+                    Label("Video Lab", systemImage: "sparkles.tv")
+                }
+                .help("Configure Resolution, HDR & Controller (⌘2)")
+
+                Button {
+                    model.presentOnboarding(startingAt: .services)
+                } label: {
+                    Label("Customize Services", systemImage: "slider.horizontal.3")
+                }
+                .help("Customize Visible Services (⇧⌘S)")
+            }
+        }
+        #endif
         .navigationTitle("PrismPlay")
     }
 
@@ -90,7 +113,8 @@ public struct HomeHubView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
                             .frame(maxWidth: 240, alignment: .leading)
-                            .prismGlassCard(cornerRadius: 14, interactive: true)
+                            .prismGlassCard(cornerRadius: 12, interactive: true)
+                            .prismDesktopHoverHighlight(cornerRadius: 12)
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
@@ -143,7 +167,8 @@ public struct HomeHubView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
                             .frame(maxWidth: 240, alignment: .leading)
-                            .prismGlassCard(cornerRadius: 14, interactive: true)
+                            .prismGlassCard(cornerRadius: 12, interactive: true)
+                            .prismDesktopHoverHighlight(cornerRadius: 12)
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
@@ -162,14 +187,20 @@ public struct HomeHubView: View {
     private func providerGridSection(title: String, providers: [any StreamingProvider]) -> some View {
         #if os(iOS)
         let minCardWidth: CGFloat = sizeClass == .compact ? 280 : 250
+        let gridSpacing: CGFloat = 14
+        #elseif os(macOS)
+        let minCardWidth: CGFloat = 220
+        let gridSpacing: CGFloat = 12
         #else
         let minCardWidth: CGFloat = 250
+        let gridSpacing: CGFloat = 14
         #endif
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(title)
                     .font(.headline)
                 Spacer()
+                #if !os(macOS)
                 Button {
                     model.presentOnboarding(startingAt: .services)
                 } label: {
@@ -178,16 +209,17 @@ public struct HomeHubView: View {
                 }
                 .prismSecondaryGlassButton()
                 .controlSize(.small)
+                #endif
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: minCardWidth), spacing: 14)], spacing: 14) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: minCardWidth), spacing: gridSpacing)], spacing: gridSpacing) {
                 ForEach(providers, id: \.descriptor.id) { provider in
                     providerNavigationTarget(for: provider)
                 }
             }
 
             if model.visibleProviders.count < model.registry.providers.count {
-                Text("Showing \(model.visibleProviders.count) of \(model.registry.providers.count) supported services. Tap Customize anytime to add or remove services.")
+                Text("Showing \(model.visibleProviders.count) of \(model.registry.providers.count) supported services. Customize anytime to add or remove services.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -217,6 +249,24 @@ public struct HomeHubView: View {
             providerCard(provider)
         }
         .buttonStyle(.plain)
+        #if os(macOS)
+        .contextMenu {
+            Button("Open \(provider.descriptor.displayName)") {
+                model.selectedTab = .provider(provider.descriptor.id)
+            }
+            if provider.descriptor.supportsCatalog {
+                Button("Refresh Catalog") {
+                    Task { await model.refreshCatalog(for: provider.descriptor.id) }
+                }
+            }
+            if provider.authState.isSignedIn {
+                Divider()
+                Button("Sign Out", role: .destructive) {
+                    Task { await model.signOut(for: provider.descriptor.id) }
+                }
+            }
+        }
+        #endif
         #endif
     }
 
@@ -271,7 +321,8 @@ public struct HomeHubView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .prismGlassCard(cornerRadius: 16, tint: accent, interactive: true)
+        .prismGlassCard(cornerRadius: 14, tint: accent, interactive: true)
+        .prismDesktopHoverHighlight(cornerRadius: 14)
     }
 }
 

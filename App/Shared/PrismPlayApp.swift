@@ -28,6 +28,7 @@ struct PrismPlayApp: App {
                     #endif
                 }
                 #if os(macOS)
+                .frame(minWidth: 920, minHeight: 620)
                 .onChange(of: model.isPresentingStream) { _, presenting in
                     if presenting {
                         openWindow(id: "stream")
@@ -46,7 +47,48 @@ struct PrismPlayApp: App {
                 #endif
         }
         #if os(macOS)
+        .defaultSize(width: 1240, height: 800)
+        .windowToolbarStyle(.unified)
         .commands {
+            CommandMenu("Navigate") {
+                Button("Home Hub") {
+                    model.selectedTab = .home
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("5K / HDR Video Lab") {
+                    model.selectedTab = .videoLab
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Divider()
+
+                ForEach(Array(model.visibleProviders.prefix(7).enumerated()), id: \.element.descriptor.id) { index, provider in
+                    Button(provider.descriptor.displayName) {
+                        model.selectedTab = .provider(provider.descriptor.id)
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index + 3)")), modifiers: .command)
+                }
+
+                Divider()
+
+                Button("Refresh Active Catalog") {
+                    if case let .provider(providerID) = model.selectedTab {
+                        Task { await model.refreshCatalog(for: providerID) }
+                    }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled({
+                    if case .provider = model.selectedTab { return false }
+                    return true
+                }())
+
+                Button("Customize Services…") {
+                    model.presentOnboarding(startingAt: .services)
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+            }
+
             CommandMenu("Stream") {
                 Button(model.showTelemetryHUD ? "Hide Telemetry HUD" : "Show Telemetry HUD") {
                     model.showTelemetryHUD.toggle()
@@ -58,11 +100,41 @@ struct PrismPlayApp: App {
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
 
+                Button(model.activeEffectiveQuality.enableMicrophone ? "Mute Microphone" : "Enable Microphone") {
+                    model.toggleStreamMicrophone()
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                .disabled(!model.isPresentingStream)
+
+                Button("Cycle Screen Scaling") {
+                    model.cycleActiveScalingMode()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(!model.isPresentingStream)
+
+                Divider()
+
+                Button("Send Esc Key") {
+                    model.inputHub.injectQuickKey(hidUsageCode: 41)
+                }
+                .disabled(!model.isPresentingStream)
+
+                Button("Send Alt+Tab") {
+                    model.inputHub.injectQuickKey(hidUsageCode: 43, alt: true)
+                }
+                .disabled(!model.isPresentingStream)
+
+                Button("Send Guide / PS Button") {
+                    model.inputHub.pulseButton(.guide)
+                }
+                .disabled(!model.isPresentingStream)
+
                 Divider()
 
                 Button("Disconnect Stream") {
                     Task { await model.stopActiveStream() }
                 }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(!model.isPresentingStream)
             }
 
@@ -78,6 +150,7 @@ struct PrismPlayApp: App {
         WindowGroup("Stream Session", id: "stream") {
             StreamSessionView(model: model)
                 .frame(minWidth: 960, minHeight: 540)
+                .navigationTitle(model.activeStreamItem?.title ?? "Stream Session")
                 .onDisappear {
                     if model.isPresentingStream {
                         Task { await model.stopActiveStream() }
@@ -85,6 +158,15 @@ struct PrismPlayApp: App {
                 }
         }
         .defaultSize(width: 1440, height: 810)
+
+        Settings {
+            MacSettingsView(model: model)
+        }
+
+        MenuBarExtra("PrismPlay", systemImage: "gamecontroller.fill") {
+            MacMenuBarExtraView(model: model)
+        }
+        .menuBarExtraStyle(.menu)
         #elseif os(visionOS)
         WindowGroup("Cinema Stream", id: "vision-stream") {
             StreamSessionView(model: model)
