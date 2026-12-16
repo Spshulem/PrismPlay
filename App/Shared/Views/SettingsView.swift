@@ -19,6 +19,7 @@ public struct SettingsView: View {
         Form {
             aboutSection
             tipJarSection
+            setupAndServicesSection
             connectedAccountsSection
             disclaimersSection
             licensesSection
@@ -270,6 +271,31 @@ public struct SettingsView: View {
         }
     }
 
+    // MARK: - Services & Onboarding
+
+    private var setupAndServicesSection: some View {
+        Section("Services & Setup") {
+            Button {
+                model.presentOnboarding(startingAt: .services)
+            } label: {
+                HStack {
+                    Label("Choose Active Services", systemImage: "slider.horizontal.3")
+                    Spacer()
+                    PrismStatusBadge(
+                        "\(model.visibleProviders.count) of \(model.registry.providers.count)",
+                        tint: .accentColor
+                    )
+                }
+            }
+
+            Button {
+                model.presentOnboarding(startingAt: .welcome)
+            } label: {
+                Label("Show Welcome & Setup Guide", systemImage: "hand.wave")
+            }
+        }
+    }
+
     // MARK: - Connected Accounts & Hosts
 
     private var connectedAccountsSection: some View {
@@ -377,7 +403,7 @@ public struct SettingsView: View {
     }
 }
 
-private struct AppIconThumbnail: View {
+struct AppIconThumbnail: View {
     let size: CGFloat
 
     var body: some View {

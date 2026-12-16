@@ -44,6 +44,9 @@ public struct MainShellView: View {
             syncCompactNavigation(to: tab)
         }
         #endif
+        .sheet(isPresented: $model.isShowingOnboarding) {
+            OnboardingView(model: model)
+        }
         .sheet(item: $model.activeDeviceCodePrompt) { prompt in
             DeviceCodeAuthSheet(
                 prompt: prompt,
@@ -103,9 +106,16 @@ public struct MainShellView: View {
                 }
 
                 Section("Streaming Providers") {
-                    ForEach(model.registry.providers, id: \.descriptor.id) { provider in
+                    ForEach(model.visibleProviders, id: \.descriptor.id) { provider in
                         sidebarRow(for: provider)
                     }
+                    Button {
+                        model.presentOnboarding(startingAt: .services)
+                    } label: {
+                        Label("Customize Services…", systemImage: "slider.horizontal.3")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 Section("App") {
@@ -163,10 +173,17 @@ public struct MainShellView: View {
             NavigationStack(path: $compactProviderPath) {
                 List {
                     Section("Streaming Engines") {
-                        ForEach(model.registry.providers, id: \.descriptor.id) { provider in
+                        ForEach(model.visibleProviders, id: \.descriptor.id) { provider in
                             NavigationLink(value: provider.descriptor.id) {
                                 providerRowLabel(provider)
                             }
+                        }
+                    }
+                    Section {
+                        Button {
+                            model.presentOnboarding(startingAt: .services)
+                        } label: {
+                            Label("Customize Active Services", systemImage: "slider.horizontal.3")
                         }
                     }
                 }

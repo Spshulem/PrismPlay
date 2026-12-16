@@ -29,7 +29,7 @@ public struct HomeHubView: View {
     }
 
     private var sortedProviders: [any StreamingProvider] {
-        model.registry.providers.sorted { lhs, rhs in
+        model.visibleProviders.sorted { lhs, rhs in
             let lRank = sortPriority(for: lhs)
             let rRank = sortPriority(for: rhs)
             if lRank != rRank { return lRank < rRank }
@@ -166,13 +166,30 @@ public struct HomeHubView: View {
         let minCardWidth: CGFloat = 250
         #endif
         return VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(.headline)
+            HStack {
+                Text(title)
+                    .font(.headline)
+                Spacer()
+                Button {
+                    model.presentOnboarding(startingAt: .services)
+                } label: {
+                    Label("Customize", systemImage: "slider.horizontal.3")
+                        .font(.caption.weight(.medium))
+                }
+                .prismSecondaryGlassButton()
+                .controlSize(.small)
+            }
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: minCardWidth), spacing: 14)], spacing: 14) {
                 ForEach(providers, id: \.descriptor.id) { provider in
                     providerNavigationTarget(for: provider)
                 }
+            }
+
+            if model.visibleProviders.count < model.registry.providers.count {
+                Text("Showing \(model.visibleProviders.count) of \(model.registry.providers.count) supported services. Tap Customize anytime to add or remove services.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }

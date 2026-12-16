@@ -17,6 +17,12 @@ public enum AppNavigationTab: Hashable, Sendable {
     case settings
 }
 
+public enum OnboardingStartStep: Int, Hashable, Sendable {
+    case welcome = 0
+    case services = 1
+    case ready = 2
+}
+
 @MainActor
 @Observable
 public final class AppViewModel {
@@ -58,11 +64,23 @@ public final class AppViewModel {
     public var showTelemetryHUD = true
     public var showVirtualGamepad = false
 
+    public private(set) var hasCompletedOnboarding: Bool
+    public var isShowingOnboarding = false
+    public var onboardingStartStep: OnboardingStartStep = .welcome
+    public private(set) var enabledProviderIDs: Set<ProviderID>
+
     private let qualityDefaultsKey = "prismplay.qualityConfig.v2"
     private let favoritesDefaultsKey = "prismplay.favorites.v1"
     private let recentsDefaultsKey = "prismplay.recents.v1"
+    private let onboardingCompletedKey = "prismplay.onboarding.completed.v1"
+    private let enabledProvidersKey = "prismplay.enabledProviders.v1"
     private let maxRecentItems = 12
     private var streamStartTask: Task<Void, Never>?
+
+    public var visibleProviders: [any StreamingProvider] {
+        let filtered = registry.providers.filter { enabledProviderIDs.contains($0.descriptor.id) }
+        return filtered.isEmpty ? registry.providers : filtered
+    }
 
     public var visibleFavoriteItems: [CatalogItem] {
         favoriteItems.filter { registry.provider(for: $0.providerID) != nil }
@@ -115,6 +133,15 @@ public final class AppViewModel {
         reg.register(PlayStationRemoteProvider())
         reg.register(LunaProvider())
         self.registry = reg
+        let allProviderIDs = Set(reg.providers.map(\.descriptor.id))
+        let storedOnboarding = UserDefaults.standard.bool(forKey: onboardingCompletedKey)
+        self.hasCompletedOnboarding = storedOnboarding
+        if let rawIDs = UserDefaults.standard.stringArray(forKey: enabledProvidersKey) {
+            let parsed = Set(rawIDs.compactMap(ProviderID.init(rawValue:))).intersection(allProviderIDs)
+            self.enabledProviderIDs = parsed.isEmpty ? allProviderIDs : parsed
+        } else {
+            self.enabledProviderIDs = allProviderIDs
+        }
         self.inputHub = UnifiedInputHub()
         self.renderer = PrismMetalRenderer()
         let caps = HardwareVideoCapabilities.detect()
@@ -224,6 +251,67 @@ public final class AppViewModel {
         qualityConfig.displayNativeHeight = hardwareCapabilities.displayPixelHeight
         qualityConfig.displaySupportsHDR = hardwareCapabilities.supportsHDRDisplay
         await registry.restoreAllSessions()
+
+        if !hasCompletedOnboarding {
+            let hasExistingActivity = !favoriteItems.isEmpty
+                || !recentItems.isEmpty
+                || registry.providers.contains { provider in
+                    provider.authState.isSignedIn
+                        || ((provider as? any HostManagementCapability)?.knownHosts.contains(where: \.isPaired) ?? false)
+                }
+            if hasExistingActivity {
+                hasCompletedOnboarding = true
+                UserDefaults.standard.set(true, forKey: onboardingCompletedKey)
+            } else {
+                let hasNonOnboardingQA: Bool
+                #if DEBUG
+                hasNonOnboardingQA = ProcessInfo.processInfo.arguments.contains("-qa-screen")
+                #else
+                hasNonOnboardingQA = false
+                #endif
+                if !hasNonOnboardingQA {
+                    onboardingStartStep = .welcome
+                    isShowingOnboarding = true
+                }
+            }
+        }
+    }
+
+    public func isProviderEnabled(_ id: ProviderID) -> Bool {
+        enabledProviderIDs.contains(id)
+    }
+
+    public func setEnabledProviders(_ ids: Set<ProviderID>) {
+        let allProviderIDs = Set(registry.providers.map(\.descriptor.id))
+        let valid = ids.intersection(allProviderIDs)
+        let resolved = valid.isEmpty ? allProviderIDs : valid
+        enabledProviderIDs = resolved
+        if valid.isEmpty {
+            UserDefaults.standard.removeObject(forKey: enabledProvidersKey)
+        } else {
+            UserDefaults.standard.set(resolved.map(\.rawValue).sorted(), forKey: enabledProvidersKey)
+        }
+    }
+
+    public func presentOnboarding(startingAt step: OnboardingStartStep = .welcome) {
+        onboardingStartStep = step
+        isShowingOnboarding = true
+    }
+
+    public func completeOnboarding(selectedProviders: Set<ProviderID>, launchSelfTest: Bool = false) {
+        setEnabledProviders(selectedProviders)
+        hasCompletedOnboarding = true
+        UserDefaults.standard.set(true, forKey: onboardingCompletedKey)
+        isShowingOnboarding = false
+        if launchSelfTest {
+            startSelfTest()
+        }
+    }
+
+    public func skipOnboarding() {
+        hasCompletedOnboarding = true
+        UserDefaults.standard.set(true, forKey: onboardingCompletedKey)
+        isShowingOnboarding = false
     }
 
     public func resetQualityToRecommended() {

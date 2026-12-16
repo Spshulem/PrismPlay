@@ -103,6 +103,12 @@ struct PrismPlayApp: App {
         case "gamepad":
             model.startSelfTest()
             model.showVirtualGamepad = true
+        case "onboarding":
+            model.presentOnboarding(startingAt: .welcome)
+        case "onboarding-services":
+            model.presentOnboarding(startingAt: .services)
+        case "onboarding-ready":
+            model.presentOnboarding(startingAt: .ready)
         default:
             break
         }
