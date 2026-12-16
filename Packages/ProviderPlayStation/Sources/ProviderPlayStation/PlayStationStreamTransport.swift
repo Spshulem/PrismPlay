@@ -44,9 +44,12 @@ public enum PSRemoteInputCodec {
 /// `/sie/ps5/rp/sess/init` -> `/sie/ps5/rp/sess/ctrl` -> Takion v12 (`BIG`/`BANG`, `GKCrypt`,
 /// `STREAMINFO`, Cauchy FEC Annex-B VideoToolbox video, Opus AudioToolbox audio, and DualSense feedback).
 public final nonisolated class PlayStationStreamTransport: PSTakionDelegate, @unchecked Sendable {
-    private let hostAddress: String
-    private let port: Int
-    private let registeredConsole: PSRegisteredConsole
+    private enum ConnectionMode {
+        case lan(hostAddress: String, port: Int, registeredConsole: PSRegisteredConsole)
+        case psn(consoleDuid: String, accountID: PSAccountID, accessTokenProvider: @Sendable () async throws -> String)
+    }
+
+    private let mode: ConnectionMode
     private let quality: StreamQualityConfig
     private let videoSink: any VideoFrameSink
     private let decoder: PrismDirectVideoDecoder
@@ -55,6 +58,8 @@ public final nonisolated class PlayStationStreamTransport: PSTakionDelegate, @un
     private let secrets = PSSessionSecrets.generate()
     private let keyExchange = PSStreamKeyExchange()
 
+    private var psnSession: PSNRemotePlaySession?
+    private var rudpChannel: PSSceRudpChannel?
     private var ctrlChannel: PSCtrlChannel?
     private var takion: PSTakionConnection?
     private var feedbackSender: PSFeedbackSender?
@@ -87,9 +92,30 @@ public final nonisolated class PlayStationStreamTransport: PSTakionDelegate, @un
         quality: StreamQualityConfig,
         videoSink: any VideoFrameSink
     ) {
-        self.hostAddress = hostAddress
-        self.port = port > 0 ? port : 9295
-        self.registeredConsole = registeredConsole
+        self.mode = .lan(
+            hostAddress: hostAddress,
+            port: port > 0 ? port : 9295,
+            registeredConsole: registeredConsole
+        )
+        self.quality = quality
+        self.videoSink = videoSink
+        self.streamOptions = PSLaunchSpec.clampStreamOptions(for: quality)
+        let directCodec: DirectVideoCodec = (self.streamOptions.codec == .avc) ? .h264 : .hevc
+        self.decoder = PrismDirectVideoDecoder(codec: directCodec, sink: videoSink)
+    }
+
+    public init(
+        psnConsoleDuid: String,
+        accountID: PSAccountID,
+        accessTokenProvider: @escaping @Sendable () async throws -> String,
+        quality: StreamQualityConfig,
+        videoSink: any VideoFrameSink
+    ) {
+        self.mode = .psn(
+            consoleDuid: psnConsoleDuid,
+            accountID: accountID,
+            accessTokenProvider: accessTokenProvider
+        )
         self.quality = quality
         self.videoSink = videoSink
         self.streamOptions = PSLaunchSpec.clampStreamOptions(for: quality)
@@ -107,32 +133,151 @@ public final nonisolated class PlayStationStreamTransport: PSTakionDelegate, @un
             $0.stopped = false
         }
 
-        // 1. Session request -> nonce & session cipher
-        let nonce = try await PSSessionRequestClient.requestNonce(
-            host: hostAddress,
-            port: port,
-            registeredConsole: registeredConsole
-        )
-        let sessionCipher = PSRpCipher.forSession(
-            nonce: nonce,
-            morning: [UInt8](registeredConsole.rpKey)
-        )
+        let sessionCipher: PSRpCipher
+        let sessionID: String
+        let conn: PSTakionConnection
 
-        // 2. Ctrl channel -> sessionId + feature enables
-        let ctrl = try await PSCtrlChannel.connect(
-            host: hostAddress,
-            port: port,
-            registeredConsole: registeredConsole,
-            cipher: sessionCipher,
-            secrets: secrets,
-            codec: streamOptions.codec
-        )
-        self.ctrlChannel = ctrl
-        let sessionID = try await ctrl.waitForSessionId(timeoutSeconds: 10)
-        try await ctrl.enableFeatures(dualSense: true)
+        switch mode {
+        case let .lan(hostAddress, port, registeredConsole):
+            // 1. Session request -> nonce & session cipher
+            let nonce = try await PSSessionRequestClient.requestNonce(
+                host: hostAddress,
+                port: port,
+                registeredConsole: registeredConsole
+            )
+            sessionCipher = PSRpCipher.forSession(
+                nonce: nonce,
+                morning: [UInt8](registeredConsole.rpKey)
+            )
 
-        // 3. Takion v12 handshake on UDP 9296
-        let conn = PSTakionConnection(host: hostAddress, port: 9296, delegate: self)
+            // 2. Ctrl channel -> sessionId + feature enables
+            let ctrl = try await PSCtrlChannel.connect(
+                host: hostAddress,
+                port: port,
+                registeredConsole: registeredConsole,
+                cipher: sessionCipher,
+                secrets: secrets,
+                codec: streamOptions.codec
+            )
+            self.ctrlChannel = ctrl
+            sessionID = try await ctrl.waitForSessionId(timeoutSeconds: 10)
+            try await ctrl.enableFeatures(dualSense: true)
+
+            // 3. Takion v12 handshake on UDP 9296
+            conn = PSTakionConnection(host: hostAddress, port: 9296, delegate: self)
+
+        case let .psn(consoleDuid, accountID, accessTokenProvider):
+            let psn = PSNRemotePlaySession(consoleDuid: consoleDuid, accessTokenProvider: accessTokenProvider)
+            self.psnSession = psn
+            do {
+                let started = try await psn.start(timeoutSeconds: 30)
+                let puncher = PSHolePuncher(session: psn, accountIDString: started.numericAccountId)
+
+                // Punch ctrl UDP path
+                let ctrlPath = try await puncher.punchPath(pathLabel: "ctrl")
+                let rudp = PSSceRudpChannel(socketFD: ctrlPath.socketFD) { reason in
+                    disconnectHandler?(reason)
+                }
+                self.rudpChannel = rudp
+
+                // Registration over PSN (no PIN) via SCE RUDP
+                let (regReq, regCipher) = PSRegistrationClient.buildPSNRegistrationRequest(
+                    hostHeader: ctrlPath.localIP,
+                    data1: started.data1,
+                    data2: started.data2,
+                    customData1First16: started.customData1First16,
+                    accountID: accountID
+                )
+                let regResult = try await rudp.performHTTPExchange(request: regReq, waitForFinish: true)
+                guard regResult.response.statusCode == 200 else {
+                    throw ProviderError.sessionFailed(
+                        PSRPHostErrorMapper.message(
+                            forReasonCode: regResult.response.applicationReason,
+                            operation: "PSN Registration"
+                        )
+                    )
+                }
+                let decryptedReg = regCipher.decrypt(counter: 0, ciphertext: regResult.body)
+                let registeredConsole = try PSRegistrationClient.parseDecryptedResponse(decryptedReg)
+
+                // Session init over SCE RUDP (retrying on 0x80108b10 busy)
+                let sessReq = PSSessionRequestClient.buildRequest(
+                    host: ctrlPath.remoteIP,
+                    port: Int(ctrlPath.remotePort),
+                    registeredConsole: registeredConsole
+                )
+                var nonce: [UInt8]?
+                for attempt in 0 ..< 10 {
+                    let sessResult = try await rudp.performHTTPExchange(request: sessReq, waitForFinish: true)
+                    if sessResult.response.statusCode == 200 {
+                        nonce = try PSSessionRequestClient.parseNonceResponse(sessResult.response)
+                        break
+                    }
+                    if sessResult.response.applicationReason == 0x8010_8b10 && attempt < 9 {
+                        try await Task.sleep(for: .seconds(1))
+                        continue
+                    }
+                    throw ProviderError.sessionFailed(
+                        PSRPHostErrorMapper.message(
+                            forReasonCode: sessResult.response.applicationReason,
+                            operation: "PSN Session Init"
+                        )
+                    )
+                }
+                guard let validNonce = nonce else {
+                    throw ProviderError.sessionFailed("Timed out waiting for Remote Play availability on console.")
+                }
+
+                sessionCipher = PSRpCipher.forSession(
+                    nonce: validNonce,
+                    morning: [UInt8](registeredConsole.rpKey)
+                )
+
+                // Ctrl request over SCE RUDP (stays open, no FINISH)
+                let ctrlReq = PSCtrlChannel.buildRequest(
+                    host: ctrlPath.remoteIP,
+                    port: Int(ctrlPath.remotePort),
+                    registeredConsole: registeredConsole,
+                    cipher: sessionCipher,
+                    secrets: secrets,
+                    codec: streamOptions.codec
+                )
+                let ctrlResult = try await rudp.performHTTPExchange(request: ctrlReq, waitForFinish: false)
+                guard ctrlResult.response.statusCode == 200 else {
+                    throw ProviderError.sessionFailed(
+                        PSRPHostErrorMapper.message(
+                            forReasonCode: ctrlResult.response.applicationReason,
+                            operation: "PSN Ctrl Channel"
+                        )
+                    )
+                }
+                var remoteCounter: UInt64 = 0
+                if let srvB64 = ctrlResult.response.header("RP-Server-Type"),
+                   let encSrv = Data(base64Encoded: srvB64)
+                {
+                    _ = sessionCipher.decrypt(counter: remoteCounter, ciphertext: encSrv)
+                    remoteCounter += 1
+                }
+
+                rudp.startCtrlLoop(cipher: sessionCipher, initialRemoteCryptCounter: remoteCounter)
+                sessionID = try await rudp.waitForSessionId(timeoutSeconds: 12)
+                rudp.enableFeatures(dualSense: true)
+
+                // Punch data UDP path, switch console to stream socket, then run Takion
+                let dataPath = try await puncher.punchPath(pathLabel: "data")
+                do {
+                    try await rudp.switchToStreamConnection()
+                } catch {
+                    Darwin.close(dataPath.socketFD)
+                    throw error
+                }
+                conn = PSTakionConnection(connectedUDPFD: dataPath.socketFD, delegate: self)
+            } catch {
+                stop()
+                throw error
+            }
+        }
+
         self.takion = conn
         try await conn.connectAndHandshake()
 
@@ -300,6 +445,12 @@ public final nonisolated class PlayStationStreamTransport: PSTakionDelegate, @un
             Task { await ctrl.close() }
         }
         ctrlChannel = nil
+        rudpChannel?.close()
+        rudpChannel = nil
+        if let psn = psnSession {
+            Task { await psn.leave() }
+        }
+        psnSession = nil
         audioPlayer?.stop()
         audioPlayer = nil
         decoder.invalidate()

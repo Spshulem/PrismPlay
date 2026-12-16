@@ -47,7 +47,7 @@ public struct PrismWebAuthSheet: View {
                     onComplete: request.onComplete
                 )
 
-                Text("In-app sign-in intercepts localhost OAuth redirects automatically. Need passkeys or external Safari? Use Code / QR Sign-In.")
+                Text("In-app sign-in intercepts OAuth redirects automatically. Need passkeys or external Safari? Use Code / QR Sign-In.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -148,11 +148,15 @@ private final class PrismWebAuthCoordinator: NSObject, WKNavigationDelegate, WKU
     }
 
     private func isCallbackURL(_ url: URL) -> Bool {
-        if callbackScheme == "http" || callbackScheme == "localhost" {
+        let target = callbackScheme.lowercased()
+        if target.hasPrefix("https://") || target.hasPrefix("http://") {
+            return url.absoluteString.lowercased().hasPrefix(target)
+        }
+        if target == "http" || target == "localhost" {
             let host = url.host?.lowercased() ?? ""
             return host == "localhost" || host == "127.0.0.1" || host == "::1"
         }
-        return url.scheme?.lowercased() == callbackScheme
+        return url.scheme?.lowercased() == target
     }
 
     private func finish(_ result: Result<URL, Error>) {

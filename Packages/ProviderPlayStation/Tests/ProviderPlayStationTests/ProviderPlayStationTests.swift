@@ -250,4 +250,146 @@ struct ProviderPlayStationTests {
         #expect(played.contains("demon's souls"))
         #expect(played.contains("astro bot"))
     }
+
+    @Test("PSN OAuth URL, client DUID format, and cloud console list parser")
+    func psnOAuthAndCloudConsoles() throws {
+        let suiteName = "org.prismplay.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let duid = PSNAuthAndDiscoveryClient.getOrCreateClientDUID(defaults: defaults)
+        #expect(duid.count == 48)
+        #expect(duid.hasPrefix("0000000700410080"))
+        #expect(PSNAuthAndDiscoveryClient.getOrCreateClientDUID(defaults: defaults) == duid)
+
+        let url = try #require(PSNAuthAndDiscoveryClient.buildAuthorizeURL(clientDUID: duid, state: "abc"))
+        let comps = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(comps.host == "auth.api.sonyentertainmentnetwork.com")
+        #expect(comps.queryItems?.first(where: { $0.name == "duid" })?.value == duid)
+        #expect(comps.queryItems?.first(where: { $0.name == "client_id" })?.value == PSNAuthAndDiscoveryClient.clientID)
+
+        let clientsJSON = """
+        {
+          "clients": [
+            {
+              "duid": "AABBCCDD00112233445566778899001122334455667788990011223344556677",
+              "device": { "name": "Studio PS5", "enabledFeatures": ["remotePlay"] }
+            },
+            {
+              "duid": "1111222233334444555566667777888899990000111122223333444455556666",
+              "device": { "name": "Basement PS5", "enabledFeatures": [] }
+            }
+          ]
+        }
+        """
+        let consoles = try PSNAuthAndDiscoveryClient.parseCloudConsoles(from: Data(clientsJSON.utf8))
+        #expect(consoles.count == 2)
+        #expect(consoles[0].name == "Studio PS5")
+        #expect(consoles[0].isRemotePlayEnabled == true)
+        #expect(consoles[0].duid == "aabbccdd00112233445566778899001122334455667788990011223344556677")
+        #expect(consoles[1].isRemotePlayEnabled == false)
+    }
+
+    @Test("PSN registration key derivation, aeropause, and payload encryption")
+    func psnRegistrationCipherAndPayload() throws {
+        let data1 = [UInt8](0 ..< 16)
+        let data2 = [UInt8](16 ..< 32)
+        let custom1 = [UInt8](32 ..< 48)
+        let tables = PSRpCryptTables.default
+
+        let cipher = PSRpCipher.forPSNRegistration(
+            tables: tables,
+            data1: data1,
+            data2: data2,
+            customData1First16: custom1,
+            keyOffset: 0x01
+        )
+        let aero = PSRpCipher.psnAeropause(tables: tables, ambassador: data2, keyOffset: 0x08)
+        // Verify inverse of PSN aeropause recovers (data2[i] - i + 0x2B) & 0xFF
+        for i in 0 ..< 16 {
+            let unmasked = aero[i] ^ tables.registKeys1[(i * 0x20) + 0x08]
+            let expected = (data2[i] &- UInt8(i) &+ 0x2B)
+            #expect(unmasked == expected)
+        }
+
+        let acc = try #require(PSAccountID(parsing: "1234567890123456"))
+        let (payload, psnCipher) = PSRegistrationClient.buildPSNRegistrationPayload(
+            tables: tables,
+            data1: data1,
+            data2: data2,
+            customData1First16: custom1,
+            accountID: acc
+        )
+        #expect(payload.count > 0x1E0)
+        #expect(psnCipher.bright == cipher.bright)
+        let dec = String(data: psnCipher.decrypt(counter: 0, ciphertext: payload.subdata(in: 0x1E0 ..< payload.count)), encoding: .utf8)
+        #expect(dec?.contains("Np-AccountId: \(acc.base64String)") == true)
+    }
+
+    @Test("PSN session JSON sanitizer, customData1 decode, STUN codec, Hole Punch packet, and SCE RUDP frame codec")
+    func psnSessionStunHolePunchAndRudpCodecs() throws {
+        let brokenJSON = #"{"action":"OFFER","reqId":4,"error":0,"connRequest":{"sid":12,"peerSid":34,"skey":"AAAAAAAAAAAAAAAAAAAAAA==","natType":2,"candidate":[{"type":"LOCAL","addr":"192.168.1.50","mappedAddr":"0.0.0.0","port":9295,"mappedPort":0}],"defaultRouteMacAddr":"aa:bb:cc:dd:ee:ff","localPeerAddr":,"localHashedId":"AAAAAAAAAAAAAAAAAAAAAAAAAAA="}}"#
+        let parsed = try PSSessionMessageBody.parse(from: brokenJSON)
+        #expect(parsed.action == "OFFER")
+        #expect(parsed.reqId == 4)
+        #expect(parsed.connRequest?.candidate.first?.addr == "192.168.1.50")
+
+        let innerB64 = Data(0 ..< 20).base64EncodedString()
+        let doubleB64 = Data(innerB64.utf8).base64EncodedString()
+        let decodedCustom = try PSSessionMessageBody.decodeCustomData1(doubleB64)
+        #expect(decodedCustom == Array(0 ..< 16))
+
+        // STUN RFC 5389 request + XOR-MAPPED-ADDRESS response
+        let txID = [UInt8](1 ... 12)
+        let stunReq = PSStunClient.buildBindingRequest(transactionID: txID)
+        #expect(stunReq.count == 20)
+        #expect(stunReq.readUInt16BE(at: 0) == 0x0001)
+        #expect(stunReq.readUInt32BE(at: 4) == 0x2112_A442)
+
+        var stunResp = Data()
+        stunResp.appendUInt16BE(0x0101)
+        stunResp.appendUInt16BE(12)
+        stunResp.appendUInt32BE(0x2112_A442)
+        stunResp.append(contentsOf: txID)
+        stunResp.appendUInt16BE(0x0020) // XOR-MAPPED-ADDRESS
+        stunResp.appendUInt16BE(8)
+        stunResp.append(0)
+        stunResp.append(1) // IPv4
+        stunResp.appendUInt16BE(54_321 ^ 0x2112)
+        stunResp.appendUInt32BE(0xCB00_710A ^ 0x2112_A442) // 203.0.113.10
+        let mapped = try #require(PSStunClient.parseBindingResponse(stunResp, expectedTransactionID: txID))
+        #expect(mapped.ip == "203.0.113.10")
+        #expect(mapped.port == 54_321)
+        #expect(PSStunClient.predictPorts(mappedPortsInOrder: [40000, 40002]) == [40000, 40002, 40004, 40006, 40008])
+
+        // Hole punch 88B codec
+        let pkt = PSHolePunchPacket(
+            isResponse: true,
+            senderHashedId: Data(repeating: 0xAA, count: 20),
+            receiverHashedId: Data(repeating: 0xBB, count: 20),
+            senderSid: 0x1234,
+            receiverSid: 0x5678,
+            requestId: Data([1, 2, 3, 4, 5]),
+            mappedIP: "198.51.100.77",
+            mappedPort: 45_678
+        )
+        let bytes = pkt.encode()
+        #expect(bytes.count == 88)
+        let decodedPkt = try #require(PSHolePunchPacket.decode(bytes))
+        #expect(decodedPkt.isResponse == true)
+        #expect(decodedPkt.senderSid == 0x1234)
+        #expect(decodedPkt.receiverSid == 0x5678)
+        #expect(decodedPkt.mappedIP == "198.51.100.77")
+        #expect(decodedPkt.mappedPort == 45_678)
+
+        // SCE RUDP stacked frame codec
+        let f1 = PSSceRudpFrame(type: .sessionMessage, data: Data([0x10, 0x00, 0x20, 0x01]))
+        let f2 = PSSceRudpFrame(type: .data, data: Data("hello".utf8))
+        var combined = f1.encode()
+        combined.append(f2.encode())
+        let parsedFrames = PSSceRudpFrame.parseDatagram(combined)
+        #expect(parsedFrames.count == 2)
+        #expect(parsedFrames[0].type == PSSceRudpFrame.FrameType.sessionMessage.rawValue)
+        #expect(parsedFrames[1].data == Data("hello".utf8))
+    }
 }

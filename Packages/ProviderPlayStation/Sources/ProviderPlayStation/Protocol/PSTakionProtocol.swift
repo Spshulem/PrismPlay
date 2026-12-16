@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Network
 import os.log
@@ -752,7 +753,7 @@ public final class PSTakionConnection: @unchecked Sendable {
     public static let streamCount: UInt16 = 0x64
     public static let messageChannel: UInt16 = 1
 
-    private let connection: NWConnection
+    private let connection: NWConnection?
     private let queue = DispatchQueue(label: "org.prismplay.playstation.takion", qos: .userInteractive)
     private weak var delegate: (any PSTakionDelegate)?
 
@@ -775,12 +776,15 @@ public final class PSTakionConnection: @unchecked Sendable {
         var postponed: [[UInt8]] = []
         var gapSinceMs: UInt64 = 0
         var lastReceivedMs: UInt64 = 0
+        var socketFD: Int32 = -1
+        var readSourceOwned: Bool = false
         var closed: Bool = false
     }
 
     private let stateLock: Mutex<State>
     private let remoteKeyPosTracker = PSKeyPosTracker()
     private var retransmitTask: Task<Void, Never>?
+    private var readSource: DispatchSourceRead?
     public var silenceTimeoutSeconds: TimeInterval?
 
     public init(host: String, port: Int = 9296, delegate: any PSTakionDelegate) {
@@ -792,6 +796,18 @@ public final class PSTakionConnection: @unchecked Sendable {
         self.delegate = delegate
         let tag = UInt32.random(in: 1 ... UInt32(Int32.max))
         self.stateLock = Mutex(State(localTag: tag, nextLocalSeq: tag))
+    }
+
+    /// Initializes Takion over an already-connected hole-punched BSD UDP socket (`fd`), taking ownership of `fd`.
+    public init(connectedUDPFD: Int32, delegate: any PSTakionDelegate) {
+        self.connection = nil
+        self.delegate = delegate
+        let tag = UInt32.random(in: 1 ... UInt32(Int32.max))
+        self.stateLock = Mutex(State(localTag: tag, nextLocalSeq: tag, socketFD: connectedUDPFD))
+    }
+
+    deinit {
+        close()
     }
 
     public func connectAndHandshake() async throws {
@@ -909,14 +925,21 @@ public final class PSTakionConnection: @unchecked Sendable {
     }
 
     public func close() {
-        let shouldNotify = stateLock.withLock { state -> Bool in
+        let (shouldNotify, directCloseFD) = stateLock.withLock { state -> (Bool, Int32) in
             let was = state.closed
             state.closed = true
-            return !was
+            let fd = state.readSourceOwned ? -1 : state.socketFD
+            state.socketFD = -1
+            return (!was, fd)
         }
         retransmitTask?.cancel()
         retransmitTask = nil
-        connection.cancel()
+        readSource?.cancel()
+        readSource = nil
+        connection?.cancel()
+        if directCloseFD >= 0 {
+            Darwin.close(directCloseFD)
+        }
         if shouldNotify {
             delegate?.takionDidClose(reason: nil)
         }
@@ -925,12 +948,13 @@ public final class PSTakionConnection: @unchecked Sendable {
     // MARK: - Private Transport Mechanics
 
     private func waitReady(timeoutSeconds: TimeInterval) async throws {
+        guard let connection else { return }
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             let settled = Mutex(false)
             let timeoutTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(timeoutSeconds))
                 if settled.withLock({ let ok = !$0; $0 = true; return ok }) {
-                    self?.connection.cancel()
+                    self?.connection?.cancel()
                     cont.resume(throwing: ProviderError.networkError("Timed out opening UDP 9296 Takion connection."))
                 }
             }
@@ -977,7 +1001,31 @@ public final class PSTakionConnection: @unchecked Sendable {
     }
 
     private func receiveSingleDatagram(timeoutSeconds: TimeInterval) async throws -> Data {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+        guard let connection else {
+            let fd = stateLock.withLock { $0.socketFD }
+            guard fd >= 0 else {
+                throw ProviderError.networkError("Takion UDP socket closed.")
+            }
+            return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+                DispatchQueue.global(qos: .userInteractive).async {
+                    let ms = max(1, Int32(timeoutSeconds * 1000))
+                    var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                    let ready = poll(&pfd, 1, ms)
+                    if ready <= 0 || (pfd.revents & Int16(POLLIN)) == 0 {
+                        cont.resume(throwing: ProviderError.networkError("Takion handshake step timed out."))
+                        return
+                    }
+                    var buf = [UInt8](repeating: 0, count: 4096)
+                    let n = recv(fd, &buf, buf.count, 0)
+                    if n > 0 {
+                        cont.resume(returning: Data(buf[0 ..< n]))
+                    } else {
+                        cont.resume(throwing: ProviderError.networkError("Takion UDP receive failed."))
+                    }
+                }
+            }
+        }
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
             let settled = Mutex(false)
             let timeoutTask = Task {
                 try? await Task.sleep(for: .seconds(timeoutSeconds))
@@ -996,6 +1044,46 @@ public final class PSTakionConnection: @unchecked Sendable {
     }
 
     private func startReceiveLoop() {
+        guard let connection else {
+            let fdToRead = stateLock.withLock { st -> Int32 in
+                guard !st.closed, st.socketFD >= 0 else { return -1 }
+                st.readSourceOwned = true
+                return st.socketFD
+            }
+            guard fdToRead >= 0 else { return }
+
+            let flags = fcntl(fdToRead, F_GETFL, 0)
+            if flags >= 0 {
+                _ = fcntl(fdToRead, F_SETFL, flags | O_NONBLOCK)
+            }
+
+            let src = DispatchSource.makeReadSource(fileDescriptor: fdToRead, queue: queue)
+            src.setEventHandler { [weak self] in
+                guard let self else { return }
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while true {
+                    let isClosed = self.stateLock.withLock { $0.closed }
+                    if isClosed { return }
+                    let n = recv(fdToRead, &buf, buf.count, 0)
+                    if n > 0 {
+                        self.stateLock.withLock { $0.lastReceivedMs = Self.nowMs() }
+                        var bytes = Array(buf[0 ..< n])
+                        self.processIncomingDatagram(&bytes)
+                    } else if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                        break
+                    } else {
+                        self.handleFatalError("Takion UDP receive ended.")
+                        return
+                    }
+                }
+            }
+            src.setCancelHandler {
+                Darwin.close(fdToRead)
+            }
+            self.readSource = src
+            src.resume()
+            return
+        }
         connection.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
             let isClosed = self.stateLock.withLock { $0.closed }
@@ -1179,18 +1267,36 @@ public final class PSTakionConnection: @unchecked Sendable {
     }
 
     private func sendRaw(_ bytes: [UInt8]) {
-        connection.send(content: Data(bytes), completion: .idempotent)
+        if let connection {
+            connection.send(content: Data(bytes), completion: .idempotent)
+            return
+        }
+        stateLock.withLock { st in
+            guard !st.closed, st.socketFD >= 0 else { return }
+            bytes.withUnsafeBytes { raw in
+                if let base = raw.baseAddress {
+                    _ = Darwin.send(st.socketFD, base, raw.count, 0)
+                }
+            }
+        }
     }
 
     private func handleFatalError(_ reason: String) {
-        let shouldNotify = stateLock.withLock { state -> Bool in
+        let (shouldNotify, directCloseFD) = stateLock.withLock { state -> (Bool, Int32) in
             let was = state.closed
             state.closed = true
-            return !was
+            let fd = state.readSourceOwned ? -1 : state.socketFD
+            state.socketFD = -1
+            return (!was, fd)
         }
         retransmitTask?.cancel()
         retransmitTask = nil
-        connection.cancel()
+        readSource?.cancel()
+        readSource = nil
+        connection?.cancel()
+        if directCloseFD >= 0 {
+            Darwin.close(directCloseFD)
+        }
         if shouldNotify {
             takionLog.error("Takion closed: \(reason)")
             delegate?.takionDidClose(reason: reason)

@@ -190,6 +190,18 @@ public struct PSRPHTTPResponse: Sendable {
         return PSRPHTTPResponse(statusCode: code, headers: parseHeaderLines(Array(lines.dropFirst())))
     }
 
+    /// Splits a combined single-datagram HTTP response (headers + `\r\n\r\n` + body) from SCE RUDP.
+    public static func splitCombinedResponse(_ data: Data) throws -> (response: PSRPHTTPResponse, body: Data) {
+        let separator = Data([0x0D, 0x0A, 0x0D, 0x0A])
+        guard let range = data.range(of: separator) else {
+            throw ProviderError.sessionFailed("Malformed SCE RUDP HTTP response (missing header terminator).")
+        }
+        let headerData = data[..<range.lowerBound]
+        let bodyData = Data(data[range.upperBound...])
+        let parsed = try parseHeaderBlock(Data(headerData))
+        return (parsed, bodyData)
+    }
+
     public static func parseHeaderLines(_ lines: [String]) -> [String: String] {
         var headers: [String: String] = [:]
         for line in lines {
@@ -380,6 +392,62 @@ public enum PSRegistrationClient {
         return (Data(payload), cipher)
     }
 
+    public static func buildPSNRegistrationPayload(
+        tables: PSRpCryptTables = .default,
+        data1: [UInt8],
+        data2: [UInt8],
+        customData1First16: [UInt8],
+        accountID: PSAccountID,
+        fillerByte: UInt8 = 0x41
+    ) -> (payload: Data, cipher: PSRpCipher) {
+        let innerString = "Client-Type: \(clientTypeHex)\r\nNp-AccountId: \(accountID.base64String)\r\n"
+        let innerData = Data(innerString.utf8)
+
+        var payload = [UInt8](repeating: fillerByte, count: innerHeaderOffset + innerData.count)
+        let key0Offset = Int(payload[key0OffsetPosition] & 0x1F)
+        let key1Offset = Int(payload[0] >> 3)
+
+        let cipher = PSRpCipher.forPSNRegistration(
+            tables: tables,
+            data1: data1,
+            data2: data2,
+            customData1First16: customData1First16,
+            keyOffset: key0Offset
+        )
+        let aeropause = PSRpCipher.psnAeropause(tables: tables, ambassador: data2, keyOffset: key1Offset)
+
+        for i in 0 ..< 8 {
+            payload[aeropauseHighPosition + i] = aeropause[8 + i]
+            payload[aeropauseLowPosition + i] = aeropause[i]
+        }
+
+        let encryptedInner = cipher.encrypt(counter: 0, plaintext: innerData)
+        for i in 0 ..< encryptedInner.count {
+            payload[innerHeaderOffset + i] = encryptedInner[i]
+        }
+        return (Data(payload), cipher)
+    }
+
+    public static func buildPSNRegistrationRequest(
+        tables: PSRpCryptTables = .default,
+        hostHeader: String,
+        data1: [UInt8],
+        data2: [UInt8],
+        customData1First16: [UInt8],
+        accountID: PSAccountID
+    ) -> (request: Data, cipher: PSRpCipher) {
+        let (payload, cipher) = buildPSNRegistrationPayload(
+            tables: tables,
+            data1: data1,
+            data2: data2,
+            customData1First16: customData1First16,
+            accountID: accountID
+        )
+        var req = buildRequestHead(payloadLength: payload.count, hostHeader: hostHeader)
+        req.append(payload)
+        return (req, cipher)
+    }
+
     public static func buildRequestHead(payloadLength: Int, hostHeader: String = "10.0.2.15") -> Data {
         let head =
             "POST /sie/ps5/rp/sess/rgst HTTP/1.1\r\n HTTP/1.1\r\n"
@@ -531,36 +599,49 @@ public enum PSRegistrationClient {
 // MARK: - Session Request (/sie/ps5/rp/sess/init)
 
 public enum PSSessionRequestClient {
+    public static func buildRequest(
+        host: String,
+        port: Int = 9295,
+        registeredConsole: PSRegisteredConsole
+    ) -> Data {
+        let req =
+            "GET /sie/ps5/rp/sess/init HTTP/1.1\r\n"
+            + "Host: \(host):\(port)\r\n"
+            + "User-Agent: remoteplay Windows\r\n"
+            + "Connection: close\r\n"
+            + "Content-Length: 0\r\n"
+            + "RP-Registkey: \(registeredConsole.registKeyHeaderHex)\r\n"
+            + "Rp-Version: 1.0\r\n"
+            + "\r\n"
+        return Data(req.asciiCStringOrUTF8)
+    }
+
+    public static func parseNonceResponse(_ resp: PSRPHTTPResponse) throws -> [UInt8] {
+        guard let nonceB64 = resp.header("RP-Nonce"),
+              let nonceData = Data(base64Encoded: nonceB64),
+              nonceData.count == PSRpCipher.keySize
+        else {
+            throw ProviderError.sessionFailed("Console session response is missing a valid RP-Nonce.")
+        }
+        return [UInt8](nonceData)
+    }
+
     public static func requestNonce(
         host: String,
         port: Int = 9295,
         registeredConsole: PSRegisteredConsole
     ) async throws -> [UInt8] {
+        let requestData = buildRequest(host: host, port: port, registeredConsole: registeredConsole)
         for attempt in 0 ..< 10 {
             let stream = PSRawTCPStream(host: host, port: port)
             try await stream.connect(timeoutSeconds: 5)
             do {
-                let req =
-                    "GET /sie/ps5/rp/sess/init HTTP/1.1\r\n"
-                    + "Host: \(host):\(port)\r\n"
-                    + "User-Agent: remoteplay Windows\r\n"
-                    + "Connection: close\r\n"
-                    + "Content-Length: 0\r\n"
-                    + "RP-Registkey: \(registeredConsole.registKeyHeaderHex)\r\n"
-                    + "Rp-Version: 1.0\r\n"
-                    + "\r\n"
-                try await stream.send(Data(req.asciiCStringOrUTF8))
+                try await stream.send(requestData)
                 let resp = try await stream.readHTTPResponse(timeoutSeconds: 5)
                 await stream.close()
 
                 if resp.statusCode == 200 {
-                    guard let nonceB64 = resp.header("RP-Nonce"),
-                          let nonceData = Data(base64Encoded: nonceB64),
-                          nonceData.count == PSRpCipher.keySize
-                    else {
-                        throw ProviderError.sessionFailed("Console session response is missing a valid RP-Nonce.")
-                    }
-                    return [UInt8](nonceData)
+                    return try parseNonceResponse(resp)
                 }
 
                 if resp.applicationReason == 0x8010_8b10 && attempt < 9 {
@@ -584,6 +665,7 @@ public final class PSCtrlChannel: @unchecked Sendable {
         case displayA = 0x0001
         case loginPinRequest = 0x0004
         case loginResult = 0x0005
+        case switchToStreamRequest = 0x000D
         case dualSenseConnect = 0x0011
         case enableDualSenseFeatures = 0x0013
         case goHome = 0x0014
@@ -827,7 +909,7 @@ public final class PSCtrlChannel: @unchecked Sendable {
         }
     }
 
-    private static func fallbackSessionId() -> String {
+    public static func fallbackSessionId() -> String {
         let secs = Int(Date().timeIntervalSince1970)
         var bytes = [UInt8](repeating: 0, count: 48)
         _ = SecRandomCopyBytes(kSecRandomDefault, 48, &bytes)

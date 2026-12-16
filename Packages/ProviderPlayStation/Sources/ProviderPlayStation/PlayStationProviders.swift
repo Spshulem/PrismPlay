@@ -250,7 +250,11 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
 
     public func restoreSession() async {
         let savedTokens = await authClient.loadTokens()
-        let savedConsoles = await authClient.loadConsoles()
+        var savedConsoles = await authClient.loadConsoles()
+        let cachedCloud = await authClient.loadCloudConsoles()
+        if !cachedCloud.isEmpty {
+            savedConsoles = Self.mergeCloudConsoles(cachedCloud, into: savedConsoles)
+        }
         tokens = savedTokens
         await MainActor.run {
             knownHosts = savedConsoles
@@ -262,22 +266,30 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
 
     public func signInInteractive(authenticate: @escaping InteractiveAuthCallback) async throws {
         await MainActor.run { authState = .signingIn("Opening PlayStation Network sign-in…") }
-        let pkce = PSNAuthAndDiscoveryClient.makePKCEPair()
-        guard let url = PSNAuthAndDiscoveryClient.buildAuthorizeURL(codeChallenge: pkce.challenge) else {
+        let clientDUID = PSNAuthAndDiscoveryClient.getOrCreateClientDUID()
+        guard let url = PSNAuthAndDiscoveryClient.buildAuthorizeURL(clientDUID: clientDUID) else {
             throw ProviderError.sessionFailed("Unable to build PSN authorize URL.")
         }
         do {
-            let callbackURL = try await authenticate(url, "com.scee.psxandroid.scecompcall")
+            let callbackURL = try await authenticate(url, PSNAuthAndDiscoveryClient.redirectURI)
             guard let comps = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
                   let code = comps.queryItems?.first(where: { $0.name == "code" })?.value
             else {
                 throw ProviderError.sessionFailed("PSN authorization code missing from callback.")
             }
-            let newTokens = try await authClient.exchangeCode(code, verifier: pkce.verifier)
+            let newTokens = try await authClient.exchangeCode(code, clientDUID: clientDUID)
             try await authClient.saveTokens(newTokens)
             tokens = newTokens
+
+            var existingConsoles = await authClient.loadConsoles()
+            if let cloudConsoles = try? await authClient.fetchCloudConsoles(accessToken: newTokens.accessToken) {
+                existingConsoles = Self.mergeCloudConsoles(cloudConsoles, into: existingConsoles)
+                try? await authClient.saveConsoles(existingConsoles)
+            }
+
             await MainActor.run {
-                authState = .signedIn(accountName: newTokens.onlineID, tier: "PSN Linked")
+                knownHosts = existingConsoles
+                authState = .signedIn(accountName: newTokens.onlineID, tier: "\(existingConsoles.count) Console(s)")
             }
         } catch {
             let nsError = error as NSError
@@ -291,7 +303,7 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
     }
 
     public func startDeviceCodeSignIn() async throws -> DeviceCodePromptInfo {
-        throw ProviderError.unsupportedAction("Use PSN Web Sign-In and 8-digit console PIN pairing.")
+        throw ProviderError.unsupportedAction("Use PSN Web Sign-In or add a local PS5 by IP + 8-digit PIN.")
     }
 
     public func completeDeviceCodeSignIn(prompt: DeviceCodePromptInfo) async throws {}
@@ -299,19 +311,37 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
     public func signOut() async {
         await stopSession()
         await authClient.clearTokens()
+        await authClient.clearCloudConsoles()
+        var list = await authClient.loadConsoles()
+        list.removeAll { $0.hostAddress.hasPrefix("psn://") }
+        try? await authClient.saveConsoles(list)
         tokens = nil
-        await MainActor.run { authState = .signedOut }
+        await MainActor.run {
+            knownHosts = list
+            authState = .signedOut
+        }
     }
 
     @discardableResult
     public func discoverHosts() async throws -> [ManualHostEntry] {
         var existing = await authClient.loadConsoles()
+        if let validTokens = try? await authClient.ensureValidTokens(),
+           let cloudConsoles = try? await authClient.fetchCloudConsoles(accessToken: validTokens.accessToken)
+        {
+            tokens = validTokens
+            existing = Self.mergeCloudConsoles(cloudConsoles, into: existing)
+        }
         let discovered = await authClient.discoverConsoles()
         for item in discovered where !existing.contains(where: { $0.id == item.id }) {
             existing.append(item)
         }
         try await authClient.saveConsoles(existing)
-        await MainActor.run { knownHosts = existing }
+        await MainActor.run {
+            knownHosts = existing
+            if let validTokens = tokens {
+                authState = .signedIn(accountName: validTokens.onlineID, tier: "\(existing.count) Console(s)")
+            }
+        }
         return existing
     }
 
@@ -366,14 +396,34 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
     }
 
     public func fetchCatalog(query: String?) async throws -> [CatalogItem] {
-        let list = await authClient.loadConsoles()
+        var list = await authClient.loadConsoles()
+        if let validTokens = try? await authClient.ensureValidTokens(),
+           let cloudConsoles = try? await authClient.fetchCloudConsoles(accessToken: validTokens.accessToken)
+        {
+            tokens = validTokens
+            list = Self.mergeCloudConsoles(cloudConsoles, into: list)
+            try? await authClient.saveConsoles(list)
+            await MainActor.run { knownHosts = list }
+        } else {
+            let cachedCloud = await authClient.loadCloudConsoles()
+            if !cachedCloud.isEmpty {
+                list = Self.mergeCloudConsoles(cachedCloud, into: list)
+            }
+        }
+
         let items = list.map { console in
-            CatalogItem(
+            let isPSNCloud = console.hostAddress.hasPrefix("psn://")
+            let subtitle: String = if isPSNCloud {
+                console.isPaired ? "PSN Internet Remote Play · Ready" : "PSN Account · Enable Remote Play in PS5 Settings"
+            } else {
+                console.isPaired ? "Paired LAN · \(console.hostAddress)" : "Needs 8-digit PIN Pairing"
+            }
+            return CatalogItem(
                 id: "psremote:\(console.id)",
                 providerID: .playStationRemote,
                 title: console.name,
-                subtitle: console.isPaired ? "Paired · \(console.hostAddress)" : "Needs 8-digit PIN Pairing",
-                storefront: "PlayStation",
+                subtitle: subtitle,
+                storefront: isPSNCloud ? "PlayStation Network" : "PlayStation LAN",
                 isConsoleTarget: true,
                 supportsHDR: true,
                 supports120Hz: false,
@@ -395,30 +445,53 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
         let hostId = item.metadata["hostId"] ?? item.id
         let consoles = await authClient.loadConsoles()
         guard let console = consoles.first(where: { $0.id == hostId }) ?? consoles.first else {
-            throw ProviderError.notSignedIn("Add or discover a PlayStation console first.")
-        }
-
-        guard let registeredConsole = await authClient.loadRegisteredConsole(for: console.id) else {
-            throw ProviderError.sessionFailed("Console is not paired yet. Open Manage & Pair Hosts and enter the 8-digit PIN from your PS5.")
+            throw ProviderError.notSignedIn("Sign in to PlayStation Network or add a console first.")
         }
 
         await stopSession()
         activeVideoSink = videoSink
         activeInputSource = inputSource
 
-        await MainActor.run {
-            sessionState = .allocating(status: "Waking & connecting to \(console.name)…")
-            StreamAudioCoordinator.shared.configureForStreaming(enableMicrophone: quality.enableMicrophone)
+        let transport: PlayStationStreamTransport
+        if console.hostAddress.hasPrefix("psn://") {
+            let duid = String(console.hostAddress.dropFirst("psn://".count))
+            let validTokens = try await authClient.ensureValidTokens()
+            tokens = validTokens
+            let manualAcc = await authClient.loadManualAccountID()
+            guard let accountID = PSAccountID(parsing: validTokens.accountID) ?? manualAcc else {
+                throw ProviderError.sessionFailed("Invalid PSN account ID. Sign out and sign in again to refresh account info.")
+            }
+            await MainActor.run {
+                sessionState = .allocating(status: "Connecting to \(console.name) over PlayStation Network…")
+                StreamAudioCoordinator.shared.configureForStreaming(enableMicrophone: quality.enableMicrophone)
+            }
+            transport = PlayStationStreamTransport(
+                psnConsoleDuid: duid,
+                accountID: accountID,
+                accessTokenProvider: { [authClient] in
+                    try await authClient.ensureValidTokens().accessToken
+                },
+                quality: quality,
+                videoSink: videoSink
+            )
+        } else {
+            guard let registeredConsole = await authClient.loadRegisteredConsole(for: console.id) else {
+                throw ProviderError.sessionFailed("Console is not paired yet. Open Manage & Pair Hosts and enter the 8-digit PIN from your PS5.")
+            }
+            await MainActor.run {
+                sessionState = .allocating(status: "Waking & connecting to \(console.name)…")
+                StreamAudioCoordinator.shared.configureForStreaming(enableMicrophone: quality.enableMicrophone)
+            }
+            await authClient.sendWakeupPacket(address: console.hostAddress, hostID: console.id, isPS5: true)
+            transport = PlayStationStreamTransport(
+                hostAddress: console.hostAddress,
+                port: console.port,
+                registeredConsole: registeredConsole,
+                quality: quality,
+                videoSink: videoSink
+            )
         }
-        await authClient.sendWakeupPacket(address: console.hostAddress, hostID: console.id, isPS5: true)
 
-        let transport = PlayStationStreamTransport(
-            hostAddress: console.hostAddress,
-            port: console.port,
-            registeredConsole: registeredConsole,
-            quality: quality,
-            videoSink: videoSink
-        )
         streamTransport = transport
         await MainActor.run { sessionState = .connecting }
         try await transport.start(
@@ -435,6 +508,22 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
             transport.sendControllerReport(state)
         }
         await MainActor.run { sessionState = .streaming }
+    }
+
+    private static func mergeCloudConsoles(_ cloud: [PSNCloudConsole], into existing: [ManualHostEntry]) -> [ManualHostEntry] {
+        var result = existing.filter { !$0.hostAddress.hasPrefix("psn://") }
+        let cloudEntries = cloud.map { c in
+            ManualHostEntry(
+                id: "psn-cloud:\(c.duid)",
+                providerID: .playStationRemote,
+                name: c.name,
+                hostAddress: "psn://\(c.duid)",
+                port: 0,
+                isPaired: c.isRemotePlayEnabled
+            )
+        }
+        result.insert(contentsOf: cloudEntries, at: 0)
+        return result
     }
 
     public func stopSession() async {
@@ -498,18 +587,18 @@ public final class PlayStationCloudProvider: NSObject, StreamingProvider, @unche
 
     public func signInInteractive(authenticate: @escaping InteractiveAuthCallback) async throws {
         await MainActor.run { authState = .signingIn("Opening PlayStation Network sign-in…") }
-        let pkce = PSNAuthAndDiscoveryClient.makePKCEPair()
-        guard let url = PSNAuthAndDiscoveryClient.buildAuthorizeURL(codeChallenge: pkce.challenge) else {
+        let clientDUID = PSNAuthAndDiscoveryClient.getOrCreateClientDUID()
+        guard let url = PSNAuthAndDiscoveryClient.buildAuthorizeURL(clientDUID: clientDUID) else {
             throw ProviderError.sessionFailed("Unable to build PSN authorize URL.")
         }
         do {
-            let callbackURL = try await authenticate(url, "com.scee.psxandroid.scecompcall")
+            let callbackURL = try await authenticate(url, PSNAuthAndDiscoveryClient.redirectURI)
             guard let comps = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
                   let code = comps.queryItems?.first(where: { $0.name == "code" })?.value
             else {
                 throw ProviderError.sessionFailed("PSN authorization code missing from callback.")
             }
-            let newTokens = try await authClient.exchangeCode(code, verifier: pkce.verifier)
+            let newTokens = try await authClient.exchangeCode(code, clientDUID: clientDUID)
             try await authClient.saveTokens(newTokens)
             tokens = newTokens
             await MainActor.run {

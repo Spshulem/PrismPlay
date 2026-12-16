@@ -171,6 +171,42 @@ public struct PSRpCipher: Sendable {
         return out
     }
 
+    public static func forPSNRegistration(
+        tables: PSRpCryptTables = .default,
+        data1: [UInt8],
+        data2: [UInt8],
+        customData1First16: [UInt8],
+        keyOffset: Int
+    ) -> PSRpCipher {
+        precondition(
+            data1.count == keySize
+                && data2.count == keySize
+                && customData1First16.count == keySize
+                && (0 ..< tableStride).contains(keyOffset)
+        )
+        let tempCipher = PSRpCipher(bright: data1, ambassador: data2, hmacKey: tables.hmacKey)
+        let e = [UInt8](tempCipher.encrypt(counter: 0, plaintext: Data(customData1First16)))
+        var bright = [UInt8](repeating: 0, count: keySize)
+        for i in 0 ..< keySize {
+            bright[i] = tables.registKeys0[(i * tableStride) + keyOffset] ^ e[i]
+        }
+        return PSRpCipher(bright: bright, ambassador: data2, hmacKey: tables.hmacKey)
+    }
+
+    public static func psnAeropause(
+        tables: PSRpCryptTables = .default,
+        ambassador: [UInt8],
+        keyOffset: Int
+    ) -> [UInt8] {
+        precondition(ambassador.count == keySize && (0 ..< tableStride).contains(keyOffset))
+        var out = [UInt8](repeating: 0, count: keySize)
+        for i in 0 ..< keySize {
+            let idx = UInt8(i)
+            out[i] = (ambassador[i] &- idx &+ 0x2B) ^ tables.registKeys1[(i * tableStride) + keyOffset]
+        }
+        return out
+    }
+
     public func computeIV(counter: UInt64) -> [UInt8] {
         var input = ambassador
         var be = counter.bigEndian

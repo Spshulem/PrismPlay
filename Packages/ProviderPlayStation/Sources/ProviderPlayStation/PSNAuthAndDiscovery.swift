@@ -3,6 +3,21 @@ import Darwin
 import Foundation
 import PrismCore
 
+public struct PSNCloudConsole: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { duid }
+    public let duid: String
+    public let name: String
+    public let model: String
+    public let isRemotePlayEnabled: Bool
+
+    public init(duid: String, name: String, model: String = "PS5", isRemotePlayEnabled: Bool = true) {
+        self.duid = duid
+        self.name = name
+        self.model = model
+        self.isRemotePlayEnabled = isRemotePlayEnabled
+    }
+}
+
 public struct PSNSessionTokens: Codable, Sendable, Equatable {
     public let accessToken: String
     public let refreshToken: String?
@@ -11,7 +26,7 @@ public struct PSNSessionTokens: Codable, Sendable, Equatable {
     public let expiresAt: Date
 
     public var isExpired: Bool {
-        Date() >= expiresAt.addingTimeInterval(-60)
+        Date() >= expiresAt.addingTimeInterval(-300)
     }
 }
 
@@ -25,20 +40,27 @@ public struct DiscoveredPlayStationConsole: Equatable, Sendable {
     public let isStandby: Bool
 }
 
-/// Clean-room MIT PSN PKCE OAuth, POSIX BSD UDP broadcast console discovery (`9302` PS5 / `987` PS4)
-/// reading the true console IP via `recvfrom`, `WAKEUP`, and 8-digit PIN registration.
+/// Clean-room MIT PSN Remote Play OAuth, PSN cloud console discovery, POSIX BSD UDP broadcast LAN discovery (`9302` PS5 / `987` PS4),
+/// `WAKEUP`, and console registration.
 public actor PSNAuthAndDiscoveryClient {
-    public static let authorizeBaseURL = URL(string: "https://ca.account.sony.com/api/authz/v3/oauth/authorize")!
-    public static let tokenEndpointURL = URL(string: "https://ca.account.sony.com/api/authz/v3/oauth/token")!
+    public static let authorizeBaseURL = URL(string: "https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize")!
+    public static let tokenEndpointURL = URL(string: "https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/token")!
     public static let profileURL = URL(string: "https://m.np.playstation.com/api/userProfile/v1/internal/users/me/profiles")!
-    public static let clientID = "09515159-7237-4370-9b40-3806e67c0891"
-    public static let basicAuthHeader = "Basic MDk1MTUxNTktNzIzNy00MzcwLTliNDAtMzgwNmU2N2MwODkxOnVjUGprYTV0bnRCMktxc1A="
-    public static let redirectURI = "com.scee.psxandroid.scecompcall://redirect"
+    public static let cloudClientsURL = URL(
+        string: "https://web.np.playstation.com/api/cloudAssistedNavigation/v2/users/me/clients?platform=PS5&includeFields=device&limit=10&offset=0"
+    )!
+    public static let clientID = "ba495a24-818c-472b-b12d-ff231c1b5745"
+    public static let clientSecret = "mvaiZkRsAsI1IBkY"
+    public static let basicAuthHeader = "Basic " + Data("ba495a24-818c-472b-b12d-ff231c1b5745:mvaiZkRsAsI1IBkY".utf8).base64EncodedString()
+    public static let redirectURI = "https://remoteplay.dl.playstation.net/remoteplay/redirect"
+    public static let oauthScope = "psn:clientapp referenceDataService:countryConfig.read pushNotification:webSocket.desktop.connect sessionManager:remotePlaySession.system.update"
 
     private static let tokensKey = "provider.playstation.tokens"
     private static let consolesKey = "provider.playstation.consoles"
+    private static let cloudConsolesKey = "provider.playstation.cloudConsoles"
     private static let registeredConsolesKey = "provider.playstation.registeredConsoles"
     private static let manualAccountIDKey = "provider.playstation.manualAccountID"
+    private static let clientDUIDDefaultsKey = "org.prismplay.psn.client_duid"
 
     private let keychain: KeychainStore
     private let urlSession: URLSession
@@ -48,27 +70,36 @@ public actor PSNAuthAndDiscoveryClient {
         self.urlSession = urlSession
     }
 
-    public static func buildAuthorizeURL(codeChallenge: String, state: String = UUID().uuidString) -> URL? {
+    /// Persistent 48-character lowercase hex DUID (`0000000700410080` + 16 random bytes).
+    public static func getOrCreateClientDUID(defaults: UserDefaults = .standard) -> String {
+        if let existing = defaults.string(forKey: clientDUIDDefaultsKey),
+           existing.count == 48,
+           existing.allSatisfy({ ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f") })
+        {
+            return existing
+        }
+        var suffix = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, suffix.count, &suffix)
+        let generated = "0000000700410080" + suffix.map { String(format: "%02x", $0) }.joined()
+        defaults.set(generated, forKey: clientDUIDDefaultsKey)
+        return generated
+    }
+
+    public static func buildAuthorizeURL(
+        clientDUID: String = getOrCreateClientDUID(),
+        state: String = UUID().uuidString
+    ) -> URL? {
         var comps = URLComponents(url: authorizeBaseURL, resolvingAgainstBaseURL: false)
         comps?.queryItems = [
             URLQueryItem(name: "access_type", value: "offline"),
             URLQueryItem(name: "client_id", value: clientID),
             URLQueryItem(name: "redirect_uri", value: redirectURI),
             URLQueryItem(name: "response_type", value: "code"),
-            URLQueryItem(name: "scope", value: "psn:mobile.v2.core psn:clientapp"),
+            URLQueryItem(name: "scope", value: oauthScope),
+            URLQueryItem(name: "duid", value: clientDUID),
             URLQueryItem(name: "state", value: state),
-            URLQueryItem(name: "code_challenge", value: codeChallenge),
-            URLQueryItem(name: "code_challenge_method", value: "S256"),
         ]
         return comps?.url
-    }
-
-    public static func makePKCEPair() -> (verifier: String, challenge: String) {
-        let randomBytes = (0 ..< 32).map { _ in UInt8.random(in: 0 ... 255) }
-        let verifier = Data(randomBytes).base64URLEncodedString()
-        let digest = SHA256.hash(data: Data(verifier.utf8))
-        let challenge = Data(digest).base64URLEncodedString()
-        return (verifier, challenge)
     }
 
     public static func buildDiscoveryProbePacket(isPS5: Bool = true) -> Data {
@@ -145,8 +176,7 @@ public actor PSNAuthAndDiscoveryClient {
         bodyComps.queryItems = [
             URLQueryItem(name: "refresh_token", value: refreshToken),
             URLQueryItem(name: "grant_type", value: "refresh_token"),
-            URLQueryItem(name: "token_format", value: "jwt"),
-            URLQueryItem(name: "scope", value: "psn:mobile.v2.core psn:clientapp"),
+            URLQueryItem(name: "scope", value: Self.oauthScope),
         ]
         req.httpBody = bodyComps.percentEncodedQuery?.data(using: .utf8)
 
@@ -160,10 +190,16 @@ public actor PSNAuthAndDiscoveryClient {
         }
         let nextRefresh = (json["refresh_token"] as? String) ?? refreshToken
         let ttl = (json["expires_in"] as? TimeInterval) ?? 3600
+        var accountID = current.accountID
+        if accountID.isEmpty || accountID == "psn-user" {
+            if let lookedUpID = await fetchTokenUserID(accessToken: access) {
+                accountID = lookedUpID
+            }
+        }
         let updated = PSNSessionTokens(
             accessToken: access,
             refreshToken: nextRefresh,
-            accountID: current.accountID,
+            accountID: accountID,
             onlineID: current.onlineID,
             expiresAt: Date().addingTimeInterval(ttl)
         )
@@ -177,6 +213,18 @@ public actor PSNAuthAndDiscoveryClient {
 
     public func saveConsoles(_ entries: [ManualHostEntry]) throws {
         try keychain.saveCodable(entries, account: Self.consolesKey)
+    }
+
+    public func loadCloudConsoles() -> [PSNCloudConsole] {
+        (try? keychain.loadCodable([PSNCloudConsole].self, account: Self.cloudConsolesKey)) ?? []
+    }
+
+    public func saveCloudConsoles(_ consoles: [PSNCloudConsole]) throws {
+        try keychain.saveCodable(consoles, account: Self.cloudConsolesKey)
+    }
+
+    public func clearCloudConsoles() {
+        try? keychain.delete(account: Self.cloudConsolesKey)
     }
 
     public func loadRegisteredConsole(for hostID: String) -> PSRegisteredConsole? {
@@ -210,18 +258,18 @@ public actor PSNAuthAndDiscoveryClient {
         }
     }
 
-    public func exchangeCode(_ code: String, verifier: String) async throws -> PSNSessionTokens {
+    public func exchangeCode(_ code: String, clientDUID: String = getOrCreateClientDUID()) async throws -> PSNSessionTokens {
         var req = URLRequest(url: Self.tokenEndpointURL)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.setValue(Self.basicAuthHeader, forHTTPHeaderField: "Authorization")
         var bodyComps = URLComponents()
         bodyComps.queryItems = [
-            URLQueryItem(name: "code", value: code),
-            URLQueryItem(name: "redirect_uri", value: Self.redirectURI),
             URLQueryItem(name: "grant_type", value: "authorization_code"),
-            URLQueryItem(name: "code_verifier", value: verifier),
-            URLQueryItem(name: "token_format", value: "jwt"),
+            URLQueryItem(name: "code", value: code),
+            URLQueryItem(name: "scope", value: Self.oauthScope),
+            URLQueryItem(name: "redirect_uri", value: Self.redirectURI),
+            URLQueryItem(name: "duid", value: clientDUID),
         ]
         req.httpBody = bodyComps.percentEncodedQuery?.data(using: .utf8)
 
@@ -235,9 +283,11 @@ public actor PSNAuthAndDiscoveryClient {
         }
         let refresh = json["refresh_token"] as? String
         let ttl = (json["expires_in"] as? TimeInterval) ?? 3600
+        let tokenUserID = await fetchTokenUserID(accessToken: access)
         let profile = await fetchProfile(accessToken: access)
-        let accountID = profile.accountId ?? (json["user_id"] as? String) ?? "psn-user"
-        let onlineID = profile.onlineId ?? "PSN Player"
+        let jsonUserID: String? = (json["user_id"] as? String) ?? (json["user_id"] as? NSNumber)?.stringValue
+        let accountID = tokenUserID ?? profile.accountId ?? jsonUserID ?? "psn-user"
+        let onlineID = profile.onlineId ?? "PSN Account"
 
         return PSNSessionTokens(
             accessToken: access,
@@ -246,6 +296,72 @@ public actor PSNAuthAndDiscoveryClient {
             onlineID: onlineID,
             expiresAt: Date().addingTimeInterval(ttl)
         )
+    }
+
+    public func fetchCloudConsoles(accessToken: String) async throws -> [PSNCloudConsole] {
+        var req = URLRequest(url: Self.cloudClientsURL)
+        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("jp", forHTTPHeaderField: "Accept-Language")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, resp) = try await urlSession.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw ProviderError.sessionFailed("PSN console list failed (HTTP \(code)): \(body)")
+        }
+        let parsed = try Self.parseCloudConsoles(from: data)
+        try? saveCloudConsoles(parsed)
+        return parsed
+    }
+
+    public static func parseCloudConsoles(from data: Data) throws -> [PSNCloudConsole] {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let clients = json["clients"] as? [[String: Any]]
+        else {
+            throw ProviderError.sessionFailed("Unexpected response format from PSN console discovery.")
+        }
+        var seen = Set<String>()
+        var consoles: [PSNCloudConsole] = []
+        for client in clients {
+            guard let duidRaw = client["duid"] as? String else { continue }
+            let duid = duidRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !duid.isEmpty, seen.insert(duid).inserted else { continue }
+            let device = client["device"] as? [String: Any]
+            let name = (device?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let platform = (device?["platform"] as? String) ?? (device?["deviceType"] as? String) ?? "PS5"
+            let features = device?["enabledFeatures"] as? [String]
+            let rpEnabled = features?.contains("remotePlay") ?? true
+            consoles.append(
+                PSNCloudConsole(
+                    duid: duid,
+                    name: (name?.isEmpty == false ? name! : "PlayStation 5"),
+                    model: platform,
+                    isRemotePlayEnabled: rpEnabled
+                )
+            )
+        }
+        return consoles.sorted { lhs, rhs in
+            if lhs.isRemotePlayEnabled != rhs.isRemotePlayEnabled {
+                return lhs.isRemotePlayEnabled && !rhs.isRemotePlayEnabled
+            }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    private func fetchTokenUserID(accessToken: String) async -> String? {
+        guard let encoded = accessToken.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "\(Self.tokenEndpointURL.absoluteString)/\(encoded)")
+        else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue(Self.basicAuthHeader, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, resp) = try? await urlSession.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        if let str = json["user_id"] as? String, !str.isEmpty { return str }
+        if let num = json["user_id"] as? NSNumber { return num.stringValue }
+        return nil
     }
 
     private func fetchProfile(accessToken: String) async -> (onlineId: String?, accountId: String?) {

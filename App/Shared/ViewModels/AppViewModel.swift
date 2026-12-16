@@ -339,7 +339,7 @@ public final class AppViewModel {
             try await provider.signInInteractive { [weak self] url, callbackScheme in
                 guard let self else { throw CancellationError() }
                 let lower = callbackScheme.lowercased()
-                if lower == "http" || lower == "localhost" {
+                if lower.hasPrefix("https://") || lower.hasPrefix("http://") || lower == "http" || lower == "localhost" {
                     return try await self.runInAppWebAuthSheet(
                         title: "Sign In to \(title)",
                         url: url,
