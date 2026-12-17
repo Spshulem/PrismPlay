@@ -16,6 +16,7 @@ extraResources:
 linux:
   icon: build/icon.png
   category: Game
+  maintainer: Spencer Shulem <support@contextlimit.llc>
   synopsis: Unified cloud and remote game streaming client
   description: Stream NVIDIA GeForce NOW, Xbox Cloud/Remote, PS5/PS4 Remote Play, Boosteroid, Luna, and Moonlight/Sunshine up to 5K 120Hz 10-bit HDR.
   target:

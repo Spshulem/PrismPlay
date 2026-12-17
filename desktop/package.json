@@ -3,7 +3,11 @@
   "version": "1.0.0",
   "description": "PrismPlay native Linux, Steam Deck, and Windows desktop cloud & remote game streaming client",
   "license": "MIT",
-  "author": "Spencer Shulem · Context Limit",
+  "homepage": "https://github.com/Spshulem/PrismPlay",
+  "author": {
+    "name": "Spencer Shulem · Context Limit",
+    "email": "support@contextlimit.llc"
+  },
   "main": "dist/main/index.js",
   "private": true,
   "scripts": {
