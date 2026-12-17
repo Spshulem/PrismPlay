@@ -244,6 +244,14 @@ public actor PSNAuthAndDiscoveryClient {
         try? keychain.saveCodable(map, account: Self.registeredConsolesKey)
     }
 
+    public func loadAllRegisteredConsoles() -> [String: PSRegisteredConsole] {
+        (try? keychain.loadCodable([String: PSRegisteredConsole].self, account: Self.registeredConsolesKey)) ?? [:]
+    }
+
+    public func saveAllRegisteredConsoles(_ map: [String: PSRegisteredConsole]) throws {
+        try keychain.saveCodable(map, account: Self.registeredConsolesKey)
+    }
+
     public func loadManualAccountID() -> PSAccountID? {
         guard let raw = UserDefaults.standard.string(forKey: Self.manualAccountIDKey) else { return nil }
         return PSAccountID(parsing: raw)

@@ -45,6 +45,28 @@ public final class MoonlightProvider: NSObject, HostManagementCapability, @unche
         }
     }
 
+    public func exportKnownHosts() async -> [ManualHostEntry] {
+        await hostClient.loadHosts()
+    }
+
+    public func importKnownHosts(_ incoming: [ManualHostEntry]) async throws {
+        var merged = await hostClient.loadHosts()
+        for host in incoming {
+            if let idx = merged.firstIndex(where: { $0.hostAddress == host.hostAddress && $0.port == host.port }) {
+                if host.isPaired && !merged[idx].isPaired {
+                    merged[idx] = host
+                }
+            } else {
+                merged.append(host)
+            }
+        }
+        try await hostClient.saveHosts(merged)
+        await MainActor.run {
+            knownHosts = merged
+            updateAuthSummary(from: merged)
+        }
+    }
+
     public func signInInteractive(authenticate: @escaping InteractiveAuthCallback) async throws {
         throw ProviderError.unsupportedAction("Use Host Pairing or LAN Discovery for Moonlight / Sunshine.")
     }

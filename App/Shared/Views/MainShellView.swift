@@ -64,6 +64,11 @@ public struct MainShellView: View {
                 HostPairingSheet(model: model, provider: hostProvider)
             }
         }
+        #if !os(tvOS)
+        .sheet(isPresented: $model.isShowingPhoneToTVSheet) {
+            PhoneToTVTransferSheet(model: model)
+        }
+        #endif
         .alert("Notice", isPresented: Binding(
             get: { model.lastErrorMessage != nil },
             set: { if !$0 { model.lastErrorMessage = nil } }

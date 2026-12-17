@@ -249,6 +249,25 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
         super.init()
     }
 
+    public struct CompanionSnapshot: Codable, Sendable {
+        public let tokens: PSNSessionTokens?
+        public let consoles: [ManualHostEntry]
+        public let registeredConsoles: [String: PSRegisteredConsole]
+        public let cloudConsoles: [PSNCloudConsole]
+
+        public init(
+            tokens: PSNSessionTokens?,
+            consoles: [ManualHostEntry],
+            registeredConsoles: [String: PSRegisteredConsole],
+            cloudConsoles: [PSNCloudConsole]
+        ) {
+            self.tokens = tokens
+            self.consoles = consoles
+            self.registeredConsoles = registeredConsoles
+            self.cloudConsoles = cloudConsoles
+        }
+    }
+
     public func restoreSession() async {
         let savedTokens = await authClient.loadTokens()
         var savedConsoles = await authClient.loadConsoles()
@@ -262,6 +281,69 @@ public final class PlayStationRemoteProvider: NSObject, HostManagementCapability
             if let savedTokens {
                 authState = .signedIn(accountName: savedTokens.onlineID, tier: "\(savedConsoles.count) Console(s)")
             }
+        }
+    }
+
+    public func exportCompanionSnapshot() async -> CompanionSnapshot {
+        CompanionSnapshot(
+            tokens: await authClient.loadTokens(),
+            consoles: await authClient.loadConsoles(),
+            registeredConsoles: await authClient.loadAllRegisteredConsoles(),
+            cloudConsoles: await authClient.loadCloudConsoles()
+        )
+    }
+
+    public func importCompanionSnapshot(_ snapshot: CompanionSnapshot) async throws {
+        if let incomingTokens = snapshot.tokens {
+            try await authClient.saveTokens(incomingTokens)
+            tokens = incomingTokens
+        }
+        var regMap = await authClient.loadAllRegisteredConsoles()
+        for (k, v) in snapshot.registeredConsoles {
+            regMap[k] = v
+        }
+        if !regMap.isEmpty {
+            try await authClient.saveAllRegisteredConsoles(regMap)
+        }
+        if !snapshot.cloudConsoles.isEmpty {
+            try await authClient.saveCloudConsoles(snapshot.cloudConsoles)
+        }
+        var merged = await authClient.loadConsoles()
+        for host in snapshot.consoles where !merged.contains(where: { $0.id == host.id }) {
+            merged.append(host)
+        }
+        if !snapshot.cloudConsoles.isEmpty {
+            merged = Self.mergeCloudConsoles(snapshot.cloudConsoles, into: merged)
+        }
+        try await authClient.saveConsoles(merged)
+        await MainActor.run {
+            knownHosts = merged
+            if let activeTokens = tokens {
+                authState = .signedIn(accountName: activeTokens.onlineID, tier: "\(merged.count) Console(s)")
+            }
+        }
+    }
+
+    public func completeSignInFromRedirectURL(_ urlString: String, clientDUID: String) async throws {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let code = comps.queryItems?.first(where: { $0.name == "code" })?.value
+        else {
+            throw ProviderError.sessionFailed("PSN authorization code missing from pasted redirect URL.")
+        }
+        let newTokens = try await authClient.exchangeCode(code, clientDUID: clientDUID)
+        try await authClient.saveTokens(newTokens)
+        tokens = newTokens
+
+        var existingConsoles = await authClient.loadConsoles()
+        if let cloudConsoles = try? await authClient.fetchCloudConsoles(accessToken: newTokens.accessToken) {
+            existingConsoles = Self.mergeCloudConsoles(cloudConsoles, into: existingConsoles)
+            try? await authClient.saveConsoles(existingConsoles)
+        }
+        await MainActor.run {
+            knownHosts = existingConsoles
+            authState = .signedIn(accountName: newTokens.onlineID, tier: "\(existingConsoles.count) Console(s)")
         }
     }
 

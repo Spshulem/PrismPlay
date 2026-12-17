@@ -58,6 +58,9 @@ public struct TVMainShellView: View {
                 onCancel: { model.cancelDeviceCodeSignIn() }
             )
         }
+        .sheet(isPresented: $model.isShowingTVPairingSheet) {
+            TVPhonePairingSheet(model: model)
+        }
         .sheet(item: $model.activeHostManagementProviderID) { providerID in
             if let hostProvider = model.registry.provider(for: providerID) as? any HostManagementCapability {
                 HostPairingSheet(model: model, provider: hostProvider)
@@ -96,7 +99,14 @@ public struct TVMainShellView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Button {
+                        model.isShowingTVPairingSheet = true
+                    } label: {
+                        Label("Pair with Phone", systemImage: "iphone.and.arrow.forward.inward")
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
+                .focusSection()
 
                 if !model.visibleRecentItems.isEmpty {
                     tvItemShelf(title: "Recently Played", items: model.visibleRecentItems, symbol: "clock.arrow.circlepath", tint: .cyan)
@@ -144,7 +154,7 @@ public struct TVMainShellView: View {
             Text(title)
                 .font(.title2.bold())
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 24) {
+                HStack(spacing: 36) {
                     ForEach(items) { item in
                         Button {
                             Task { await model.startStream(providerID: item.providerID, item: item) }
@@ -172,8 +182,10 @@ public struct TVMainShellView: View {
                         .buttonStyle(.card)
                     }
                 }
-                .padding(.vertical, 8)
+                .padding(.vertical, 26)
+                .padding(.horizontal, 14)
             }
+            .focusSection()
         }
     }
 

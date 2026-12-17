@@ -88,6 +88,17 @@ public final class XboxProvider: NSObject, StreamingProvider, @unchecked Sendabl
         }
     }
 
+    public func exportSavedAccount() async -> XboxStoredAccount? {
+        await authClient.loadSavedAccount()
+    }
+
+    public func importSavedAccount(_ account: XboxStoredAccount) async throws {
+        try await authClient.saveAccount(account)
+        await MainActor.run {
+            authState = .signedIn(accountName: account.gamertag, tier: isRemotePlay ? "Console" : "Cloud")
+        }
+    }
+
     public func signInInteractive(authenticate: @escaping InteractiveAuthCallback) async throws {
         throw ProviderError.unsupportedAction("Use Device Code sign-in for Microsoft Xbox accounts.")
     }

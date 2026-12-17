@@ -91,6 +91,9 @@ public final class AppViewModel {
     public private(set) var enabledProviderIDs: Set<ProviderID>
     public var isShowingFeedbackSheet = false
     public var feedbackInitialProviderID: ProviderID?
+    public var isShowingTVPairingSheet = false
+    public var isShowingPhoneToTVSheet = false
+    public var activePhoneToTVTarget: TVPairingTarget?
 
     private let qualityDefaultsKey = "prismplay.qualityConfig.v2"
     private let qualityOverridesKey = "prismplay.qualityOverrides.v1"
@@ -385,6 +388,141 @@ public final class AppViewModel {
             UserDefaults.standard.set(resolved.map(\.rawValue).sorted(), forKey: enabledProvidersKey)
         }
         CloudSyncHelper.shared.pushEnabledProviders(resolved)
+    }
+
+    public func handleIncomingURL(_ url: URL) {
+        if let target = TVPairingTarget.parseDeepLink(url) {
+            activePhoneToTVTarget = target
+            #if !os(tvOS)
+            isShowingPhoneToTVSheet = true
+            #endif
+        }
+    }
+
+    public func exportCompanionPayload(
+        includeGFN: Bool,
+        includeXbox: Bool,
+        includePlayStation: Bool,
+        includeMoonlight: Bool,
+        includeFavoritesAndSettings: Bool
+    ) async -> TVCompanionTransferPayload {
+        let gfnTokens = includeGFN ? await gfnProvider?.exportSavedSession() : nil
+        let xboxAccount = includeXbox ? await (registry.provider(for: .xboxCloud) as? XboxProvider)?.exportSavedAccount() : nil
+        let psnSnapshot = includePlayStation ? await (registry.provider(for: .playStationRemote) as? PlayStationRemoteProvider)?.exportCompanionSnapshot() : nil
+        let moonlightHosts = includeMoonlight ? await (registry.provider(for: .moonlight) as? MoonlightProvider)?.exportKnownHosts() : nil
+
+        let devName: String
+        #if os(macOS)
+        devName = Host.current().localizedName ?? "Mac"
+        #elseif canImport(UIKit)
+        devName = UIDevice.current.name
+        #else
+        devName = "Apple Companion"
+        #endif
+
+        return TVCompanionTransferPayload(
+            senderName: devName,
+            gfnTokens: gfnTokens,
+            xboxAccount: xboxAccount,
+            psnSnapshot: psnSnapshot,
+            moonlightHosts: moonlightHosts,
+            favorites: includeFavoritesAndSettings ? favoriteItems : nil,
+            enabledProviderIDs: includeFavoritesAndSettings ? enabledProviderIDs.map(\.rawValue) : nil,
+            qualityConfig: includeFavoritesAndSettings ? qualityConfig : nil
+        )
+    }
+
+    public func applyCompanionPayload(_ payload: TVCompanionTransferPayload) async throws -> String {
+        var imported: [String] = []
+
+        if let gfnTokens = payload.gfnTokens, let gfn = gfnProvider {
+            try await gfn.importSavedSession(gfnTokens)
+            imported.append("GeForce NOW")
+            Task { await self.refreshCatalog(for: .geforceNow) }
+        } else if let jwt = payload.gfnPortalJWT?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !jwt.isEmpty,
+                  let gfn = gfnProvider
+        {
+            await gfn.adoptWebPortalToken(jwt)
+            if gfn.authState.isSignedIn {
+                imported.append("GeForce NOW")
+                Task { await self.refreshCatalog(for: .geforceNow) }
+            }
+        }
+
+        if let xboxAccount = payload.xboxAccount {
+            for pid in [ProviderID.xboxCloud, .xboxRemote] {
+                if let xbox = registry.provider(for: pid) as? XboxProvider {
+                    try await xbox.importSavedAccount(xboxAccount)
+                    Task { await self.refreshCatalog(for: pid) }
+                }
+            }
+            imported.append("Xbox")
+        }
+
+        if let psn = payload.psnSnapshot,
+           let ps = registry.provider(for: .playStationRemote) as? PlayStationRemoteProvider
+        {
+            try await ps.importCompanionSnapshot(psn)
+            imported.append("PlayStation")
+            Task { await self.refreshCatalog(for: .playStationRemote) }
+        }
+
+        if let psnRedirect = payload.psnRedirectURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !psnRedirect.isEmpty,
+           let duid = payload.psnClientDUID,
+           let ps = registry.provider(for: .playStationRemote) as? PlayStationRemoteProvider
+        {
+            try await ps.completeSignInFromRedirectURL(psnRedirect, clientDUID: duid)
+            imported.append("PlayStation PSN")
+            Task { await self.refreshCatalog(for: .playStationRemote) }
+        }
+
+        if let mlHosts = payload.moonlightHosts,
+           !mlHosts.isEmpty,
+           let ml = registry.provider(for: .moonlight) as? MoonlightProvider
+        {
+            try await ml.importKnownHosts(mlHosts)
+            imported.append("Moonlight")
+            Task { await self.refreshCatalog(for: .moonlight) }
+        }
+
+        if let favs = payload.favorites, !favs.isEmpty {
+            var added = 0
+            for item in favs where !favoriteItems.contains(where: { $0.id == item.id && $0.providerID == item.providerID }) {
+                favoriteItems.append(item)
+                added += 1
+            }
+            if added > 0 {
+                if let encoded = try? JSONEncoder().encode(favoriteItems) {
+                    UserDefaults.standard.set(encoded, forKey: favoritesDefaultsKey)
+                }
+                CloudSyncHelper.shared.pushFavorites(favoriteItems)
+                imported.append("\(added) Favorites")
+            }
+        }
+
+        if let enabledRaw = payload.enabledProviderIDs, !enabledRaw.isEmpty {
+            setEnabledProviders(Set(enabledRaw.compactMap(ProviderID.init(rawValue:))))
+        }
+
+        if var incomingQuality = payload.qualityConfig {
+            incomingQuality.displayNativeWidth = hardwareCapabilities.displayPixelWidth
+            incomingQuality.displayNativeHeight = hardwareCapabilities.displayPixelHeight
+            incomingQuality.displaySupportsHDR = hardwareCapabilities.supportsHDRDisplay
+            qualityConfig = incomingQuality
+        }
+
+        if !hasCompletedOnboarding && !imported.isEmpty {
+            hasCompletedOnboarding = true
+            UserDefaults.standard.set(true, forKey: onboardingCompletedKey)
+            isShowingOnboarding = false
+        }
+
+        guard !imported.isEmpty else {
+            return "Connected cleanly (no new accounts selected)."
+        }
+        return "Synced \(imported.joined(separator: ", "))"
     }
 
     public func presentOnboarding(startingAt step: OnboardingStartStep = .welcome) {

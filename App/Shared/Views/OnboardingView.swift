@@ -16,6 +16,43 @@ public struct OnboardingView: View {
     }
 
     public var body: some View {
+        #if os(tvOS)
+        NavigationStack {
+            VStack(spacing: 28) {
+                tvStepIndicatorBar
+
+                ScrollView {
+                    Group {
+                        switch currentStep {
+                        case .welcome:
+                            tvWelcomeStep
+                        case .services:
+                            tvServicesStep
+                        case .ready:
+                            tvReadyStep
+                        }
+                    }
+                    .padding(.horizontal, 48)
+                    .padding(.vertical, 24)
+                }
+
+                tvBottomActionBar
+                    .padding(.horizontal, 48)
+                    .padding(.bottom, 32)
+            }
+        }
+        .onAppear {
+            currentStep = model.onboardingStartStep
+            if !didInitializeSelection {
+                didInitializeSelection = true
+                if model.hasCompletedOnboarding || model.onboardingStartStep == .services {
+                    selectedProviders = model.enabledProviderIDs
+                } else {
+                    selectedProviders = []
+                }
+            }
+        }
+        #else
         NavigationStack {
             VStack(spacing: 0) {
                 stepIndicatorBar
@@ -75,7 +112,265 @@ public struct OnboardingView: View {
                 }
             }
         }
+        #endif
     }
+
+    #if os(tvOS)
+    private var tvStepIndicatorBar: some View {
+        HStack(spacing: 20) {
+            tvStepLabel(.welcome, title: "1. Welcome")
+            tvStepLabel(.services, title: "2. Streaming Services")
+            tvStepLabel(.ready, title: "3. Ready to Play")
+        }
+        .padding(.horizontal, 48)
+        .padding(.top, 28)
+    }
+
+    private func tvStepLabel(_ step: OnboardingStartStep, title: String) -> some View {
+        let isActive = currentStep == step
+        let isComplete = step.rawValue < currentStep.rawValue
+        return Text(title)
+            .font(.headline)
+            .foregroundStyle(isActive ? Color.white : (isComplete ? Color.primary : Color.secondary))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(
+                isActive ? Color.accentColor.opacity(0.85) : Color.secondary.opacity(0.18),
+                in: Capsule()
+            )
+    }
+
+    private var tvWelcomeStep: some View {
+        HStack(alignment: .center, spacing: 56) {
+            VStack(spacing: 20) {
+                AppIconThumbnail(size: 136)
+
+                Text("Welcome to \(AppBrandInfo.appName)")
+                    .font(.largeTitle.bold())
+                    .multilineTextAlignment(.center)
+
+                Text("Play your cloud libraries and home consoles on Apple TV up to 4K 120Hz HDR.")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: 460)
+
+            VStack(alignment: .leading, spacing: 20) {
+                featureRow(
+                    systemImage: "sparkles.tv",
+                    tint: .blue,
+                    title: "Crisp 4K & HDR10 Picture",
+                    detail: "Hardware HEVC & AV1 decoding tuned for living-room TVs and zero extra fees."
+                )
+                featureRow(
+                    systemImage: "iphone.and.arrow.forward.inward",
+                    tint: .cyan,
+                    title: "Sign In with Your Phone",
+                    detail: "Use Code / QR sign-in for GeForce NOW & Xbox, or transfer all accounts from iPhone or Mac."
+                )
+                featureRow(
+                    systemImage: "gamecontroller.fill",
+                    tint: .purple,
+                    title: "Full Controller Support",
+                    detail: "PlayStation DualSense, Xbox Wireless, and MFi controllers with hardware rumble."
+                )
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .prismGlassCard(cornerRadius: 24)
+        }
+        .padding(.vertical, 16)
+    }
+
+    private var tvServicesStep: some View {
+        let columns = [GridItem(.flexible(), spacing: 36), GridItem(.flexible(), spacing: 36)]
+        return VStack(alignment: .leading, spacing: 24) {
+            HStack(alignment: .center, spacing: 28) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("What Do You Play On?")
+                        .font(.title2.bold())
+                    Text("Pick the services and consoles you use. You can change this anytime in Settings.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                HStack(spacing: 24) {
+                    Button("Select All") {
+                        selectedProviders = Set(model.registry.providers.map(\.descriptor.id))
+                    }
+                    .buttonStyle(.bordered)
+
+                    if !selectedProviders.isEmpty {
+                        Button("Clear") {
+                            selectedProviders.removeAll()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .focusSection()
+
+                PrismStatusBadge(
+                    selectedProviders.isEmpty
+                        ? "All \(model.registry.providers.count) shown"
+                        : "\(selectedProviders.count) selected",
+                    tint: selectedProviders.isEmpty ? .secondary : .accentColor
+                )
+            }
+
+            LazyVGrid(columns: columns, spacing: 32) {
+                ForEach(model.registry.providers, id: \.descriptor.id) { provider in
+                    tvServiceSelectionCard(provider)
+                }
+            }
+            .padding(.vertical, 16)
+            .padding(.horizontal, 8)
+            .focusSection()
+        }
+    }
+
+    private func tvServiceSelectionCard(_ provider: any StreamingProvider) -> some View {
+        let d = provider.descriptor
+        let isSelected = selectedProviders.contains(d.id)
+        return Button {
+            if isSelected {
+                selectedProviders.remove(d.id)
+            } else {
+                selectedProviders.insert(d.id)
+            }
+        } label: {
+            HStack(spacing: 18) {
+                ProviderBrandIcon(providerID: d.id, size: 52)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(d.displayName)
+                        .font(.headline)
+                        .lineLimit(1)
+                    Text(d.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 12)
+
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title2)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.card)
+    }
+
+    private var tvReadyStep: some View {
+        let caps = model.hardwareCapabilities
+        let controllerCount = model.inputHub.connectedControllers.count
+        return VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("You're All Set")
+                    .font(.title2.bold())
+                Text("Pair your iPhone / Mac now to transfer logins in seconds, or test your TV display pipeline.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(alignment: .top, spacing: 36) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Label("Quick Phone Pairing", systemImage: "iphone.and.arrow.forward.inward")
+                        .font(.headline)
+                    Text("Apple TV doesn't include a built-in web browser. Scan a QR code with your iPhone or Mac to send GeForce NOW, Xbox, PlayStation, Moonlight hosts & Favorites immediately.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        model.isShowingTVPairingSheet = true
+                    } label: {
+                        Label("Pair with iPhone / Mac (QR Code)", systemImage: "qrcode")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(26)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .prismGlassCard(cornerRadius: 22)
+
+                VStack(alignment: .leading, spacing: 14) {
+                    Label("Display & Controllers", systemImage: "appletv.fill")
+                        .font(.headline)
+                    HStack(spacing: 12) {
+                        PrismStatusBadge("Auto Display Match", systemImage: "checkmark.circle.fill", tint: .green)
+                        PrismStatusBadge("\(caps.maxDisplayRefreshRate)Hz · \(caps.supportsHDRDisplay ? "HDR10" : "SDR")", tint: .blue)
+                    }
+                    Text(
+                        controllerCount > 0
+                            ? "\(controllerCount) game controller\(controllerCount == 1 ? "" : "s") paired."
+                            : "Pair a PlayStation, Xbox, or MFi controller in Apple TV Settings anytime."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    Button {
+                        model.completeOnboarding(selectedProviders: selectedProviders, launchSelfTest: true)
+                        dismiss()
+                    } label: {
+                        Label("Run Display & Controller Test", systemImage: "play.circle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(26)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .prismGlassCard(cornerRadius: 22)
+            }
+            .focusSection()
+        }
+    }
+
+    private var tvBottomActionBar: some View {
+        HStack(spacing: 36) {
+            if currentStep == .welcome {
+                Button("Skip Setup") {
+                    model.skipOnboarding()
+                    dismiss()
+                }
+                .buttonStyle(.bordered)
+            } else {
+                Button {
+                    withAnimation(.snappy) {
+                        currentStep = OnboardingStartStep(rawValue: currentStep.rawValue - 1) ?? .welcome
+                    }
+                } label: {
+                    Label("Back", systemImage: "chevron.left")
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Spacer()
+
+            Button {
+                switch currentStep {
+                case .welcome:
+                    withAnimation(.snappy) { currentStep = .services }
+                case .services:
+                    withAnimation(.snappy) { currentStep = .ready }
+                case .ready:
+                    model.completeOnboarding(selectedProviders: selectedProviders)
+                    dismiss()
+                }
+            } label: {
+                Text(primaryButtonTitle)
+                    .fontWeight(.semibold)
+                    .padding(.horizontal, 18)
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(.vertical, 8)
+        .focusSection()
+    }
+    #endif
 
     // MARK: - Step Indicator
 

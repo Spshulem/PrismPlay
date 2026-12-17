@@ -57,6 +57,11 @@ public actor XboxAuthClient {
         try? keychain.loadCodable(XboxStoredAccount.self, account: keychainAccount)
     }
 
+    public func saveAccount(_ account: XboxStoredAccount) throws {
+        cachedStreaming.removeAll()
+        try keychain.saveCodable(account, account: keychainAccount)
+    }
+
     public func signOut() {
         cachedStreaming.removeAll()
         try? keychain.delete(account: keychainAccount)

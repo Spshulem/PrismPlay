@@ -22,6 +22,70 @@ public struct DeviceCodeAuthSheet: View {
     }
 
     public var body: some View {
+        #if os(tvOS)
+        HStack(alignment: .center, spacing: 56) {
+            if let qrCGImage = Self.makeQRCodeCGImage(
+                from: (prompt.verificationURLComplete ?? prompt.verificationURL).absoluteString,
+                scale: 12
+            ) {
+                Image(decorative: qrCGImage, scale: 1.0)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 320, height: 320)
+                    .padding(16)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            } else {
+                Image(systemName: "qrcode")
+                    .font(.system(size: 84))
+                    .foregroundStyle(.tint)
+            }
+
+            VStack(alignment: .leading, spacing: 22) {
+                Text("Sign In with Code or QR")
+                    .font(.title2.bold())
+
+                Text(prompt.detailText)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+
+                Text(prompt.verificationURL.absoluteString)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.tint)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("ENTER CODE")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(prompt.userCode)
+                        .font(.system(size: 52, weight: .bold, design: .monospaced))
+                        .tracking(5.0)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 14)
+                .prismGlassCard(cornerRadius: 18)
+
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let remaining = max(0, Int(prompt.expiresAt.timeIntervalSince(context.date)))
+                    let mins = remaining / 60
+                    let secs = remaining % 60
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text(String(format: "Waiting for approval · %d:%02d left", mins, secs))
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .buttonStyle(.bordered)
+                    .padding(.top, 8)
+            }
+            .frame(maxWidth: 600, alignment: .leading)
+        }
+        .padding(56)
+        #else
         ScrollView {
             VStack(spacing: 16) {
                 if let qrCGImage = Self.makeQRCodeCGImage(from: (prompt.verificationURLComplete ?? prompt.verificationURL).absoluteString) {
@@ -105,6 +169,7 @@ public struct DeviceCodeAuthSheet: View {
         #if os(macOS)
         .frame(minWidth: 380, minHeight: 460)
         #endif
+        #endif
     }
 
     @ViewBuilder
@@ -131,14 +196,14 @@ public struct DeviceCodeAuthSheet: View {
         #endif
     }
 
-    private static func makeQRCodeCGImage(from string: String) -> CGImage? {
+    private static func makeQRCodeCGImage(from string: String, scale: CGFloat = 8) -> CGImage? {
         guard let filter = CIFilter(name: "CIQRCodeGenerator"),
               let data = string.data(using: .utf8)
         else { return nil }
         filter.setValue(data, forKey: "inputMessage")
         filter.setValue("M", forKey: "inputCorrectionLevel")
         guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         return ciContext.createCGImage(scaled, from: scaled.extent)
     }
 }

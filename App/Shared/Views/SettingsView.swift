@@ -98,7 +98,9 @@ public struct SettingsView: View {
                 }
                 .contentShape(Rectangle())
             }
+            #if !os(tvOS)
             .buttonStyle(.plain)
+            #endif
 
             externalLinkRow(
                 title: "Source Code on GitHub",
@@ -336,6 +338,20 @@ public struct SettingsView: View {
             } label: {
                 Label("Show Welcome & Setup Guide", systemImage: "hand.wave")
             }
+
+            #if os(tvOS)
+            Button {
+                model.isShowingTVPairingSheet = true
+            } label: {
+                Label("Pair with iPhone / Mac (QR Code)", systemImage: "iphone.and.arrow.forward.inward")
+            }
+            #else
+            Button {
+                model.isShowingPhoneToTVSheet = true
+            } label: {
+                Label("Send Accounts to Apple TV", systemImage: "appletv.fill")
+            }
+            #endif
         }
     }
 

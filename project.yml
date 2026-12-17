@@ -92,7 +92,7 @@ targets:
       properties:
         CFBundleDisplayName: PrismPlay
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "11"
+        CFBundleVersion: "12"
         LSApplicationCategoryType: public.app-category.games
         NSBluetoothAlwaysUsageDescription: PrismPlay uses Bluetooth to connect wireless game controllers and deliver haptics.
         NSLocalNetworkUsageDescription: PrismPlay discovers local consoles and game streaming hosts on your home network.
@@ -101,6 +101,7 @@ targets:
         NSSpeechRecognitionUsageDescription: PrismPlay uses on-device speech recognition when you tap Voice Dictation to type spoken messages into in-game chat.
         NSBonjourServices:
           - _nvstream._tcp
+          - _prismplay-pair._tcp
         GCSupportedGameControllers:
           - ProfileName: ExtendedGamepad
           - ProfileName: MicroGamepad
@@ -154,7 +155,7 @@ targets:
       properties:
         CFBundleDisplayName: PrismPlay
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "11"
+        CFBundleVersion: "12"
         CADisableMinimumFrameDurationOnPhone: true
         UILaunchScreen:
           UIColorName: ""
@@ -180,6 +181,7 @@ targets:
         NSSpeechRecognitionUsageDescription: PrismPlay uses on-device speech recognition when you tap Voice Dictation to type spoken messages into in-game chat.
         NSBonjourServices:
           - _nvstream._tcp
+          - _prismplay-pair._tcp
         CFBundleURLTypes:
           - CFBundleURLSchemes:
               - prismplay
@@ -220,7 +222,7 @@ targets:
       properties:
         CFBundleDisplayName: PrismPlay
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "11"
+        CFBundleVersion: "12"
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations: {}
@@ -235,6 +237,7 @@ targets:
         NSSpeechRecognitionUsageDescription: PrismPlay uses on-device speech recognition when you tap Voice Dictation to type spoken messages into in-game chat.
         NSBonjourServices:
           - _nvstream._tcp
+          - _prismplay-pair._tcp
         CFBundleURLTypes:
           - CFBundleURLSchemes:
               - prismplay
@@ -274,7 +277,7 @@ targets:
       properties:
         CFBundleDisplayName: PrismPlay
         CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "11"
+        CFBundleVersion: "12"
         UIUserInterfaceStyle: Automatic
         GCSupportsControllerUserInteraction: true
         GCSupportedGameControllers:
@@ -287,6 +290,7 @@ targets:
         NSMicrophoneUsageDescription: PrismPlay optionally supports microphone audio for WebRTC in-game voice chat during streaming sessions.
         NSBonjourServices:
           - _nvstream._tcp
+          - _prismplay-pair._tcp
         CFBundleURLTypes:
           - CFBundleURLSchemes:
               - prismplay

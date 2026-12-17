@@ -447,7 +447,34 @@ public struct ProviderDetailView: View {
     @ViewBuilder
     private func headerActionButtons(_ provider: any StreamingProvider, hostManager: (any HostManagementCapability)?) -> some View {
         let d = provider.descriptor
-        PrismGlassGroup(spacing: 8) {
+        PrismGlassGroup(spacing: 14) {
+            #if os(tvOS)
+            HStack(spacing: 28) {
+                if let hostManager {
+                    Button {
+                        model.activeHostManagementProviderID = providerID
+                    } label: {
+                        Label("Hosts (\(hostManager.knownHosts.count))", systemImage: "server.rack")
+                    }
+                    .prismProminentGlassButton()
+                }
+                if d.maturity == .ready, !provider.authState.isSignedIn {
+                    if d.supportsDeviceCodeAuth {
+                        Button("Code / QR") {
+                            Task { await model.startDeviceCodeSignIn(for: providerID) }
+                        }
+                        .prismProminentGlassButton()
+                    }
+                    Button {
+                        model.isShowingTVPairingSheet = true
+                    } label: {
+                        Label("Pair with Phone", systemImage: "iphone.and.arrow.forward.inward")
+                    }
+                    .prismSecondaryGlassButton()
+                }
+            }
+            .focusSection()
+            #else
             HStack(spacing: 8) {
                 if let hostManager {
                     Button {
@@ -472,20 +499,38 @@ public struct ProviderDetailView: View {
                     }
                 }
             }
+            #endif
         }
     }
 
     private func signedOutPrompt(_ provider: any StreamingProvider, hostManager: (any HostManagementCapability)?) -> some View {
-        ContentUnavailableView {
+        #if os(tvOS)
+        let desc = hostManager != nil
+            ? "Scan your local Wi-Fi, add a host IP, or scan a QR code with your iPhone / Mac to transfer your \(provider.descriptor.displayName) account & paired consoles."
+            : (provider.descriptor.supportsDeviceCodeAuth
+                ? "Choose Sign In with Code / QR to log in using your phone's camera, or Pair with iPhone / Mac to sync an existing login."
+                : "Tap Pair with iPhone / Mac to scan a QR code and transfer your \(provider.descriptor.displayName) login over local Wi-Fi.")
+        #else
+        let desc = hostManager != nil
+            ? "Scan your local network or add a manual host IP and PIN to start streaming from \(provider.descriptor.displayName)."
+            : "Sign in with your own \(provider.descriptor.displayName) account or switch to Web Portal above."
+        #endif
+
+        return ContentUnavailableView {
             Label(
                 hostManager != nil ? "Add or Discover a Host" : "Sign In Required",
                 systemImage: hostManager != nil ? "desktopcomputer" : "person.crop.circle.badge.questionmark"
             )
         } description: {
-            Text(hostManager != nil
-                ? "Scan your local network or add a manual host IP and PIN to start streaming from \(provider.descriptor.displayName)."
-                : "Sign in with your own \(provider.descriptor.displayName) account or switch to Web Portal above.")
+            Text(desc)
         } actions: {
+            #if os(tvOS)
+            HStack(spacing: 28) {
+                signedOutActionButtons(provider, hostManager: hostManager)
+            }
+            .padding(.vertical, 8)
+            .focusSection()
+            #else
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     signedOutActionButtons(provider, hostManager: hostManager)
@@ -494,6 +539,7 @@ public struct ProviderDetailView: View {
                     signedOutActionButtons(provider, hostManager: hostManager)
                 }
             }
+            #endif
         }
         .frame(maxWidth: .infinity, minHeight: 220)
     }
@@ -506,6 +552,20 @@ public struct ProviderDetailView: View {
             }
             .prismProminentGlassButton()
         }
+        #if os(tvOS)
+        if provider.descriptor.supportsDeviceCodeAuth {
+            Button("Sign In with Code / QR") {
+                Task { await model.startDeviceCodeSignIn(for: providerID) }
+            }
+            .prismProminentGlassButton()
+        }
+        Button {
+            model.isShowingTVPairingSheet = true
+        } label: {
+            Label("Pair with iPhone / Mac", systemImage: "iphone.and.arrow.forward.inward")
+        }
+        .prismSecondaryGlassButton()
+        #else
         if provider.descriptor.supportsWebOAuth {
             Button("Web Sign-In") {
                 Task { await model.signInWeb(for: providerID) }
@@ -518,15 +578,18 @@ public struct ProviderDetailView: View {
             }
             .prismProminentGlassButton()
         }
+        #endif
     }
 
     private var gridColumns: [GridItem] {
         #if os(iOS)
         let minWidth: CGFloat = sizeClass == .compact ? 155 : 210
-        #else
-        let minWidth: CGFloat = 210
-        #endif
         return [GridItem(.adaptive(minimum: minWidth), spacing: 12)]
+        #elseif os(tvOS)
+        return [GridItem(.adaptive(minimum: 340), spacing: 32)]
+        #else
+        return [GridItem(.adaptive(minimum: 210), spacing: 12)]
+        #endif
     }
 
     @ViewBuilder
@@ -615,6 +678,14 @@ public struct ProviderDetailView: View {
                 }
             }
         }
+        #elseif os(tvOS)
+        LazyVGrid(columns: gridColumns, spacing: 32) {
+            ForEach(items) { item in
+                tvCatalogCard(item)
+            }
+        }
+        .padding(.vertical, 16)
+        .padding(.horizontal, 8)
         #else
         LazyVGrid(columns: gridColumns, spacing: 12) {
             ForEach(items) { item in
@@ -623,6 +694,78 @@ public struct ProviderDetailView: View {
         }
         #endif
     }
+
+    #if os(tvOS)
+    private func tvCatalogCard(_ item: CatalogItem) -> some View {
+        let starred = model.isFavorite(item)
+        return Button {
+            Task { await model.startStream(providerID: providerID, item: item) }
+        } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                ZStack(alignment: .topTrailing) {
+                    if let art = item.artworkURL {
+                        AsyncImage(url: art) { phase in
+                            switch phase {
+                            case let .success(image):
+                                image.resizable().scaledToFill()
+                            default:
+                                Rectangle().fill(.quaternary)
+                            }
+                        }
+                        .frame(height: 185)
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(.quaternary.opacity(0.45))
+                            .frame(height: 120)
+                            .overlay {
+                                Image(systemName: item.isConsoleTarget ? "gamecontroller" : "rectangle.on.rectangle.angled")
+                                    .font(.largeTitle)
+                                    .foregroundStyle(.secondary)
+                            }
+                    }
+                    if starred {
+                        Image(systemName: "star.fill")
+                            .foregroundStyle(.yellow)
+                            .padding(10)
+                            .background(.black.opacity(0.6), in: Circle())
+                            .padding(8)
+                    }
+                }
+
+                Text(item.title)
+                    .font(.headline)
+                    .lineLimit(1)
+
+                HStack(spacing: 8) {
+                    Text(item.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    if let badge = gfnStatusBadge(for: item) {
+                        gfnBadgePill(label: badge.label, tint: badge.tint)
+                    }
+                }
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.card)
+        .contextMenu {
+            Button(item.isConsoleTarget ? "Connect" : "Stream", systemImage: "play.fill") {
+                Task { await model.startStream(providerID: providerID, item: item) }
+            }
+            Button(starred ? "Remove from Favorites" : "Save to Favorites", systemImage: starred ? "star.slash" : "star.fill") {
+                model.toggleFavorite(item)
+            }
+            Button("Per-Game Stream Profile", systemImage: "slider.horizontal.3") {
+                editingProfileItem = item
+            }
+        }
+    }
+    #endif
 
     private func catalogCard(_ item: CatalogItem) -> some View {
         let starred = model.isFavorite(item)

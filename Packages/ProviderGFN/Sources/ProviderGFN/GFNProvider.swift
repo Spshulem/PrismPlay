@@ -131,6 +131,22 @@ public final class GFNProvider: NSObject, StreamingProvider, @unchecked Sendable
         }
     }
 
+    public func exportSavedSession() async -> GFNSessionTokens? {
+        await authClient.loadSavedSession()
+    }
+
+    public func importSavedSession(_ tokens: GFNSessionTokens) async throws {
+        try await authClient.saveSession(tokens)
+        await loadLoginProviders()
+        await MainActor.run {
+            self.authState = .signedIn(accountName: tokens.displayName, tier: tokens.membershipTier)
+            if let match = availableLoginProviders.first(where: { $0.idpId == tokens.idpID }) {
+                selectedLoginProvider = match
+            }
+        }
+        await loadServerZonesIfSignedIn()
+    }
+
     public func signInInteractive(authenticate: @escaping InteractiveAuthCallback) async throws {
         await MainActor.run { authState = .signingIn("Opening NVIDIA sign-in…") }
         let selectedIdp = await MainActor.run { selectedLoginProvider.idpId }

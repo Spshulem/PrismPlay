@@ -27,6 +27,9 @@ struct PrismPlayApp: App {
                     applyQALaunchArgumentsIfPresent()
                     #endif
                 }
+                .onOpenURL { url in
+                    model.handleIncomingURL(url)
+                }
                 #if os(macOS)
                 .frame(minWidth: 920, minHeight: 620)
                 .onChange(of: model.isPresentingStream) { _, presenting in
