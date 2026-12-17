@@ -95,8 +95,7 @@ public struct HomeHubView: View {
                             Task { await model.startStream(providerID: item.providerID, item: item) }
                         } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: "clock.arrow.circlepath")
-                                    .foregroundStyle(Color.accentColor)
+                                homeItemThumbnail(item, fallbackSymbol: "clock.arrow.circlepath", fallbackColor: Color.accentColor)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
                                         .font(.subheadline.weight(.semibold))
@@ -149,8 +148,7 @@ public struct HomeHubView: View {
                             Task { await model.startStream(providerID: item.providerID, item: item) }
                         } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: "star.fill")
-                                    .foregroundStyle(.yellow)
+                                homeItemThumbnail(item, fallbackSymbol: "star.fill", fallbackColor: .yellow)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
                                         .font(.subheadline.weight(.semibold))
@@ -181,6 +179,31 @@ public struct HomeHubView: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func homeItemThumbnail(_ item: CatalogItem, fallbackSymbol: String, fallbackColor: Color) -> some View {
+        if let art = item.artworkURL {
+            AsyncImage(url: art) { phase in
+                switch phase {
+                case let .success(image):
+                    image.resizable().scaledToFill()
+                default:
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(.quaternary)
+                        .overlay {
+                            Image(systemName: fallbackSymbol)
+                                .font(.caption)
+                                .foregroundStyle(fallbackColor)
+                        }
+                }
+            }
+            .frame(width: 34, height: 34)
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        } else {
+            Image(systemName: fallbackSymbol)
+                .foregroundStyle(fallbackColor)
         }
     }
 

@@ -153,6 +153,73 @@ struct ProviderGFNTests {
         #expect(parsed.count == 1)
         #expect(parsed[0].title == "World of Warcraft")
         #expect(parsed[0].metadata["launchAppId"] == "100851511")
+        #expect(parsed[0].metadata["gfnInLibrary"] == "true")
+    }
+
+    @Test("GFNGamesClient builds library history query and extracts lastPlayedDate & ownership priority")
+    func libraryRequestAndPlayHistoryParsing() throws {
+        let req = try GFNGamesClient.makeLibraryGraphQLRequest(token: "tok", vpcId: "NP-SJC-01", fetchCount: 50)
+        #expect(req.value(forHTTPHeaderField: "nv-client-type") == "NATIVE")
+        let body = try #require(req.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        let query = try #require(body["query"] as? String)
+        #expect(query.contains("lastPlayedDate"))
+        let vars = try #require(body["variables"] as? [String: Any])
+        #expect(vars["sortString"] as? String == "variants.gfn.library.lastPlayedDate:DESC,computedValues.libraryAddedDate:DESC,sortName:ASC")
+        #expect(vars["fetchCount"] as? Int == 50)
+        let filters = try #require(vars["filters"] as? [String: Any])
+        let variantsFilter = try #require(filters["variants"] as? [String: Any])
+        let gfnFilter = try #require(variantsFilter["gfn"] as? [String: Any])
+        let libFilter = try #require(gfnFilter["library"] as? [String: Any])
+        let statusFilter = try #require(libFilter["status"] as? [String: String])
+        #expect(statusFilter["notEquals"] == "NOT_OWNED")
+
+        let respJSON = """
+        {
+          "data": {
+            "apps": {
+              "items": [
+                {
+                  "id": "game-played",
+                  "title": "Cyberpunk 2077",
+                  "variants": [
+                    { "id": "var-epic", "appStore": "EPIC", "gfn": { "status": "AVAILABLE", "library": { "status": "NOT_OWNED", "selected": false } } },
+                    { "id": "var-steam-played", "appStore": "STEAM", "gfn": { "status": "AVAILABLE", "library": { "status": "IN_LIBRARY", "selected": false, "lastPlayedDate": "2026-12-10T18:30:00Z" } } },
+                    { "id": "var-gog-selected", "appStore": "GOG", "gfn": { "status": "AVAILABLE", "library": { "status": "IN_LIBRARY", "selected": true } } }
+                  ]
+                },
+                {
+                  "id": "game-sync",
+                  "title": "Hades II",
+                  "variants": [
+                    { "id": "var-hades", "appStore": "STEAM", "gfn": { "status": "AVAILABLE", "library": { "status": "PLATFORM_SYNC", "selected": false } } }
+                  ]
+                },
+                {
+                  "id": "game-unowned",
+                  "title": "Unowned Store Title",
+                  "variants": [
+                    { "id": "var-unowned", "appStore": "STEAM", "gfn": { "status": "AVAILABLE", "library": { "status": "NOT_OWNED", "selected": false } } }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """
+        let parsed = GFNGamesClient.parseGraphQLCatalog(from: Data(respJSON.utf8))
+        #expect(parsed.count == 3)
+        #expect(parsed[0].metadata["launchAppId"] == "var-steam-played")
+        #expect(parsed[0].metadata["gfnInLibrary"] == "true")
+        #expect(parsed[0].metadata["gfnLastPlayedDate"] == "2026-12-10T18:30:00Z")
+        #expect(parsed[0].storefront == "STEAM")
+
+        #expect(parsed[1].metadata["launchAppId"] == "var-hades")
+        #expect(parsed[1].metadata["gfnInLibrary"] == "true")
+        #expect(parsed[1].metadata["gfnLastPlayedDate"] == nil)
+
+        #expect(parsed[2].metadata["launchAppId"] == "var-unowned")
+        #expect(parsed[2].metadata["gfnInLibrary"] == nil)
+        #expect(parsed[2].metadata["gfnLastPlayedDate"] == nil)
     }
 
     @Test("GFNSessionTokens prefers idToken as serviceToken and detects idToken expiry")

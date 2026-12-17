@@ -544,6 +544,9 @@ public struct ProviderDetailView: View {
     private func catalogSection(_ provider: any StreamingProvider) -> some View {
         let items = model.catalogsByProvider[providerID] ?? []
         let isLoading = model.loadingProviders.contains(providerID)
+        let isUnfiltered = (model.searchQueries[providerID] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty
 
         if items.isEmpty && !isLoading {
             ContentUnavailableView(
@@ -551,6 +554,42 @@ public struct ProviderDetailView: View {
                 systemImage: "tray",
                 description: Text("Try another search query, click Refresh (⌘R), or switch to Web Portal above.")
             )
+        } else if providerID == .geforceNow && isUnfiltered {
+            let recentRemote = items
+                .filter { !($0.metadata["gfnLastPlayedDate"] ?? "").isEmpty }
+                .sorted { ($0.metadata["gfnLastPlayedDate"] ?? "") > ($1.metadata["gfnLastPlayedDate"] ?? "") }
+            let libraryOnly = items
+                .filter { ($0.metadata["gfnLastPlayedDate"] ?? "").isEmpty && $0.metadata["gfnInLibrary"] == "true" }
+            let otherCatalog = items
+                .filter { ($0.metadata["gfnLastPlayedDate"] ?? "").isEmpty && $0.metadata["gfnInLibrary"] != "true" }
+
+            if recentRemote.isEmpty && libraryOnly.isEmpty {
+                itemsContainer(items)
+            } else {
+                VStack(alignment: .leading, spacing: 18) {
+                    if !recentRemote.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("Recently Played on GeForce NOW", systemImage: "clock.arrow.circlepath")
+                                .font(.headline)
+                            itemsContainer(recentRemote)
+                        }
+                    }
+                    if !libraryOnly.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("Your GeForce NOW Library", systemImage: "books.vertical.fill")
+                                .font(.headline)
+                            itemsContainer(libraryOnly)
+                        }
+                    }
+                    if !otherCatalog.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("Browse Catalog", systemImage: "square.grid.2x2")
+                                .font(.headline)
+                            itemsContainer(otherCatalog)
+                        }
+                    }
+                }
+            }
         } else {
             itemsContainer(items)
         }
@@ -639,10 +678,15 @@ public struct ProviderDetailView: View {
             Text(item.title)
                 .font(.headline)
                 .lineLimit(1)
-            Text(item.subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                Text(item.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let badge = gfnStatusBadge(for: item) {
+                    gfnBadgePill(label: badge.label, tint: badge.tint)
+                }
+            }
             Button {
                 Task { await model.startStream(providerID: providerID, item: item) }
             } label: {
@@ -665,6 +709,25 @@ public struct ProviderDetailView: View {
             itemContextMenu(item, isFavorite: starred)
         }
         #endif
+    }
+
+    private func gfnStatusBadge(for item: CatalogItem) -> (label: String, tint: Color)? {
+        if !(item.metadata["gfnLastPlayedDate"] ?? "").isEmpty {
+            return ("Played", .accentColor)
+        }
+        if item.metadata["gfnInLibrary"] == "true" {
+            return ("In Library", .green)
+        }
+        return nil
+    }
+
+    private func gfnBadgePill(label: String, tint: Color) -> some View {
+        Text(label)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.14), in: Capsule())
     }
 
     #if os(macOS)
@@ -696,10 +759,15 @@ public struct ProviderDetailView: View {
                 Text(item.title)
                     .font(.body.weight(.semibold))
                     .lineLimit(1)
-                Text(item.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(item.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let badge = gfnStatusBadge(for: item) {
+                        gfnBadgePill(label: badge.label, tint: badge.tint)
+                    }
+                }
             }
 
             Spacer(minLength: 8)

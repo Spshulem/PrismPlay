@@ -285,6 +285,9 @@ public final class AppViewModel {
     public func adoptWebPortalToken(providerID: ProviderID, jwt: String) async {
         if providerID == .geforceNow {
             await gfnProvider?.adoptWebPortalToken(jwt)
+            if gfnProvider?.authState.isSignedIn == true {
+                Task { await self.refreshCatalog(for: .geforceNow) }
+            }
         }
     }
 
@@ -315,6 +318,9 @@ public final class AppViewModel {
         #if DEBUG
         if !ProcessInfo.processInfo.arguments.contains("-qa-capture") {
             await registry.restoreAllSessions()
+            if gfnProvider?.authState.isSignedIn == true {
+                Task { await self.refreshCatalog(for: .geforceNow) }
+            }
             let client = feedbackClient
             Task {
                 _ = await client.flushPendingQueue()
@@ -322,6 +328,9 @@ public final class AppViewModel {
         }
         #else
         await registry.restoreAllSessions()
+        if gfnProvider?.authState.isSignedIn == true {
+            Task { await self.refreshCatalog(for: .geforceNow) }
+        }
         let client = feedbackClient
         Task {
             _ = await client.flushPendingQueue()
@@ -609,10 +618,92 @@ public final class AppViewModel {
         loadingProviders.insert(providerID)
         defer { loadingProviders.remove(providerID) }
         do {
+            let isUnfiltered = (searchQueries[providerID] ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
             let items = try await provider.fetchCatalog(query: searchQueries[providerID])
             catalogsByProvider[providerID] = items
+            if isUnfiltered {
+                mergeRemoteRecentsIfAvailable(providerID: providerID, items: items)
+            }
         } catch {
             lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func mergeRemoteRecentsIfAvailable(providerID: ProviderID, items: [CatalogItem]) {
+        guard !items.isEmpty else { return }
+        var updated = recentItems
+        var changed = false
+
+        let matchingCatalogItem: (CatalogItem) -> CatalogItem? = { existing in
+            items.first { candidate in
+                candidate.id == existing.id
+                    || candidate.metadata["launchAppId"] == existing.id
+                    || existing.metadata["launchAppId"] == candidate.id
+            }
+        }
+
+        for index in updated.indices where updated[index].providerID == providerID {
+            let existing = updated[index]
+            guard let matched = matchingCatalogItem(existing) else { continue }
+            var mergedMetadata = existing.metadata
+            for (k, v) in matched.metadata where mergedMetadata[k] == nil {
+                mergedMetadata[k] = v
+            }
+            let nextArtwork = existing.artworkURL ?? matched.artworkURL
+            let nextStorefront = existing.storefront ?? matched.storefront
+            let nextSubtitle = existing.subtitle == "Launched from Web Portal" ? matched.subtitle : existing.subtitle
+            if nextArtwork != existing.artworkURL
+                || nextStorefront != existing.storefront
+                || nextSubtitle != existing.subtitle
+                || mergedMetadata != existing.metadata
+            {
+                updated[index] = CatalogItem(
+                    id: existing.id,
+                    providerID: existing.providerID,
+                    title: existing.title,
+                    subtitle: nextSubtitle,
+                    artworkURL: nextArtwork,
+                    storefront: nextStorefront,
+                    isConsoleTarget: existing.isConsoleTarget,
+                    supportsHDR: existing.supportsHDR,
+                    supports120Hz: existing.supports120Hz,
+                    metadata: mergedMetadata
+                )
+                changed = true
+            }
+        }
+
+        let remotePlayed = items
+            .filter { !($0.metadata["gfnLastPlayedDate"] ?? "").isEmpty }
+            .sorted {
+                ($0.metadata["gfnLastPlayedDate"] ?? "") > ($1.metadata["gfnLastPlayedDate"] ?? "")
+            }
+
+        for candidate in remotePlayed {
+            if updated.count >= maxRecentItems { break }
+            let alreadyPresent = updated.contains { existing in
+                existing.providerID == providerID && (
+                    existing.id == candidate.id
+                        || existing.id == candidate.metadata["launchAppId"]
+                        || existing.metadata["launchAppId"] == candidate.id
+                )
+            }
+            if !alreadyPresent {
+                updated.append(candidate)
+                changed = true
+            }
+        }
+
+        if updated.count > maxRecentItems {
+            updated = Array(updated.prefix(maxRecentItems))
+            changed = true
+        }
+
+        if changed {
+            recentItems = updated
+            saveRecents()
         }
     }
 

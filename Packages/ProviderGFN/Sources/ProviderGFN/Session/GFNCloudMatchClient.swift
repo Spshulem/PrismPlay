@@ -102,7 +102,7 @@ public actor GFNGamesClient {
             items {
                 id title
                 images { GAME_BOX_ART TV_BANNER HERO_IMAGE }
-                variants { id appStore gfn { status library { status selected } } }
+                variants { id appStore gfn { status library { status selected lastPlayedDate } } }
             }
         }
     }
@@ -126,7 +126,7 @@ public actor GFNGamesClient {
             items {
                 id title
                 images { GAME_BOX_ART TV_BANNER HERO_IMAGE }
-                variants { id appStore gfn { status library { status selected } } }
+                variants { id appStore gfn { status library { status selected lastPlayedDate } } }
             }
         }
     }
@@ -169,6 +169,38 @@ public actor GFNGamesClient {
         } else {
             minimalVariants ? browseQueryMinimal : browseQuery
         }
+        return try buildGraphQLURLRequest(token: token, gql: gql, variables: variables)
+    }
+
+    public static func makeLibraryGraphQLRequest(
+        token: String,
+        vpcId: String,
+        fetchCount: Int = 120
+    ) throws -> URLRequest {
+        let variables: [String: Any] = [
+            "vpcId": vpcId,
+            "locale": "en_US",
+            "sortString": "variants.gfn.library.lastPlayedDate:DESC,computedValues.libraryAddedDate:DESC,sortName:ASC",
+            "fetchCount": fetchCount,
+            "cursor": "",
+            "filters": [
+                "variants": [
+                    "gfn": [
+                        "library": [
+                            "status": ["notEquals": "NOT_OWNED"]
+                        ]
+                    ]
+                ]
+            ],
+        ]
+        return try buildGraphQLURLRequest(token: token, gql: browseQuery, variables: variables)
+    }
+
+    private static func buildGraphQLURLRequest(
+        token: String,
+        gql: String,
+        variables: [String: Any]
+    ) throws -> URLRequest {
         let body: [String: Any] = [
             "query": gql,
             "variables": variables,
@@ -211,6 +243,11 @@ public actor GFNGamesClient {
             }
         }
 
+        var libraryItems: [CatalogItem] = []
+        if trimmed.isEmpty {
+            libraryItems = try await fetchLibraryItems(token: token, vpcId: resolvedVpc)
+        }
+
         var lastHTTPCode = 0
         var lastBodySnippet = ""
 
@@ -228,13 +265,17 @@ public actor GFNGamesClient {
             if code == 200 {
                 let parsed = Self.parseGraphQLCatalog(from: data)
                 if !parsed.isEmpty {
-                    return parsed
+                    return Self.mergeAndPrioritizeCatalog(
+                        libraryItems: libraryItems,
+                        browseItems: parsed,
+                        isSearch: !trimmed.isEmpty
+                    )
                 }
                 let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                 let hasErrors = (root?["errors"] as? [[String: Any]])?.isEmpty == false
                 if !hasErrors {
                     // Valid GraphQL 200 response with zero matching items for this search query
-                    return []
+                    return libraryItems
                 }
                 lastBodySnippet = String(data: data, encoding: .utf8) ?? ""
             } else {
@@ -248,10 +289,75 @@ public actor GFNGamesClient {
             }
         }
 
+        if !libraryItems.isEmpty {
+            return libraryItems
+        }
         if trimmed.isEmpty {
             return try await fetchPublicCatalogFallback(query: "")
         }
         throw ProviderError.networkError("Catalog search failed (HTTP \(lastHTTPCode)): \(String(lastBodySnippet.prefix(140)))")
+    }
+
+    private func fetchLibraryItems(token: String, vpcId: String) async throws -> [CatalogItem] {
+        guard let req = try? Self.makeLibraryGraphQLRequest(token: token, vpcId: vpcId, fetchCount: 120) else {
+            return []
+        }
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            if code == 401 {
+                let snippet = String(data: data, encoding: .utf8) ?? ""
+                throw GFNHTTPAuthError.unauthorized(detail: String(snippet.prefix(140)))
+            }
+            guard code == 200 else {
+                return []
+            }
+            let parsed = Self.parseGraphQLCatalog(from: data)
+            if !parsed.isEmpty {
+                return parsed
+            }
+            return []
+        } catch let authError as GFNHTTPAuthError {
+            throw authError
+        } catch {
+            return []
+        }
+    }
+
+    private static func mergeAndPrioritizeCatalog(
+        libraryItems: [CatalogItem],
+        browseItems: [CatalogItem],
+        isSearch: Bool
+    ) -> [CatalogItem] {
+        if isSearch {
+            return browseItems.enumerated().sorted { lhs, rhs in
+                let lhsPlayed = lhs.element.metadata["gfnLastPlayedDate"] ?? ""
+                let rhsPlayed = rhs.element.metadata["gfnLastPlayedDate"] ?? ""
+                if !lhsPlayed.isEmpty || !rhsPlayed.isEmpty {
+                    if lhsPlayed != rhsPlayed {
+                        return lhsPlayed > rhsPlayed
+                    }
+                }
+                let lhsLib = lhs.element.metadata["gfnInLibrary"] == "true"
+                let rhsLib = rhs.element.metadata["gfnInLibrary"] == "true"
+                if lhsLib != rhsLib {
+                    return lhsLib && !rhsLib
+                }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        }
+
+        guard !libraryItems.isEmpty else { return browseItems }
+        var seenIDs = Set<String>()
+        var combined: [CatalogItem] = []
+        combined.reserveCapacity(libraryItems.count + browseItems.count)
+        for item in libraryItems where seenIDs.insert(item.id).inserted {
+            combined.append(item)
+        }
+        for item in browseItems where seenIDs.insert(item.id).inserted {
+            combined.append(item)
+        }
+        return combined
     }
 
     private func fetchPublicCatalogFallback(query: String) async throws -> [CatalogItem] {
@@ -326,6 +432,7 @@ public actor GFNGamesClient {
                                 struct LibraryInfo: Decodable {
                                     let status: String?
                                     let selected: Bool?
+                                    let lastPlayedDate: String?
                                 }
                                 let status: String?
                                 let library: LibraryInfo?
@@ -346,16 +453,38 @@ public actor GFNGamesClient {
             let data: AppsData?
         }
 
+        let inLibraryStatuses: Set<String> = ["IN_LIBRARY", "MANUAL", "PLATFORM_SYNC"]
         let decoded = try? JSONDecoder().decode(GraphQLResp.self, from: data)
         let items = decoded?.data?.apps?.items ?? []
         return items.compactMap { entry in
             guard let id = entry.id?.stringValue, !id.isEmpty, let title = entry.title else { return nil }
             let variants = entry.variants ?? []
-            let primaryVariant = variants.first(where: { $0.gfn?.library?.selected == true })
-                ?? variants.first(where: { $0.gfn?.library?.status == "IN_LIBRARY" })
+            let isVariantInLibrary: (GraphQLResp.AppsData.Apps.Item.Variant) -> Bool = { variant in
+                if variant.gfn?.library?.selected == true { return true }
+                guard let status = variant.gfn?.library?.status else { return false }
+                return inLibraryStatuses.contains(status)
+            }
+            let hasPlayedDate: (GraphQLResp.AppsData.Apps.Item.Variant) -> Bool = { variant in
+                !(variant.gfn?.library?.lastPlayedDate ?? "").isEmpty
+            }
+            let primaryVariant = variants.first(where: hasPlayedDate)
+                ?? variants.first(where: { $0.gfn?.library?.selected == true })
+                ?? variants.first(where: isVariantInLibrary)
                 ?? variants.first
             let store = primaryVariant?.appStore
             let launchAppId = primaryVariant?.id?.stringValue ?? id
+            let inLibrary = variants.contains(where: isVariantInLibrary)
+            let lastPlayedDate = variants
+                .compactMap { $0.gfn?.library?.lastPlayedDate }
+                .filter { !$0.isEmpty }
+                .max()
+            var metadata: [String: String] = ["launchAppId": launchAppId]
+            if inLibrary {
+                metadata["gfnInLibrary"] = "true"
+            }
+            if let lastPlayedDate {
+                metadata["gfnLastPlayedDate"] = lastPlayedDate
+            }
             let rawArt = entry.images?.GAME_BOX_ART ?? entry.images?.TV_BANNER ?? entry.images?.HERO_IMAGE
             let optimizedArt: URL? = rawArt.flatMap { raw in
                 guard !raw.isEmpty else { return nil }
@@ -373,7 +502,7 @@ public actor GFNGamesClient {
                 storefront: store,
                 supportsHDR: true,
                 supports120Hz: true,
-                metadata: ["launchAppId": launchAppId]
+                metadata: metadata
             )
         }
     }
