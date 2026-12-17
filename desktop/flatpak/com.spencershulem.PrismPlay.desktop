@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=PrismPlay
+Comment=Stream GeForce NOW, Xbox Cloud/Remote, PS5 Remote Play, Boosteroid, Luna & Moonlight up to 5K 120Hz HDR
+Exec=prismplay --fullscreen
+Icon=com.spencershulem.PrismPlay
+Terminal=false
+Type=Application
+Categories=Game;Network;
+Keywords=Cloud;Gaming;GeForce NOW;Xbox;PlayStation;Moonlight;Steam Deck;
+StartupWMClass=PrismPlay

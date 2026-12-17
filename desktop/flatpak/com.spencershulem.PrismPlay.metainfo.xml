@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.spencershulem.PrismPlay</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>PrismPlay</name>
+  <summary>Open-source unified cloud and remote game streaming client</summary>
+  <description>
+    <p>
+      PrismPlay unifies GeForce NOW, Xbox Cloud Gaming and Remote Play, PlayStation Remote Play,
+      Boosteroid, Amazon Luna, and Moonlight/Sunshine with full Steam Deck / controller navigation
+      and hardware VA-API / Vulkan / D3D11 HEVC &amp; AV1 decoding.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/Spshulem/PrismPlay</url>
+  <launchable type="desktop-id">com.spencershulem.PrismPlay.desktop</launchable>
+  <developer id="com.spencershulem">
+    <name>Spencer Shulem · Context Limit</name>
+  </developer>
+</component>

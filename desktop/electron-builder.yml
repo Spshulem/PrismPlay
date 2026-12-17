@@ -1,0 +1,38 @@
+appId: com.spencershulem.prismplay
+productName: PrismPlay
+copyright: Copyright © 2026 Spencer Shulem · Context Limit (MIT License)
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: ../crates/target/release
+    to: bin
+    filter:
+      - prism-core-bridge
+      - prism-core-bridge.exe
+linux:
+  icon: build/icon.png
+  category: Game
+  synopsis: Unified cloud and remote game streaming client
+  description: Stream NVIDIA GeForce NOW, Xbox Cloud/Remote, PS5/PS4 Remote Play, Boosteroid, Luna, and Moonlight/Sunshine up to 5K 120Hz 10-bit HDR.
+  target:
+    - AppImage
+    - deb
+    - tar.gz
+  executableName: prismplay
+appImage:
+  artifactName: PrismPlay-${version}-${arch}.AppImage
+win:
+  icon: build/icon.png
+  target:
+    - nsis
+    - portable
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  artifactName: PrismPlay-Setup-${version}-${arch}.exe
+portable:
+  artifactName: PrismPlay-Portable-${version}-${arch}.exe

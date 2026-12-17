@@ -1,6 +1,6 @@
 # PrismPlay
 
-**PrismPlay** is a free, open-source, 100% MIT/Apache-2.0 unified cloud and remote game streaming client built natively in **Swift 6, SwiftUI (HIG + Liquid Glass), Metal, VideoToolbox, StoreKit 2, and GameController** for **iOS, iPadOS, macOS, and visionOS**.
+**PrismPlay** is a free, open-source, 100% MIT/Apache-2.0 unified cloud and remote game streaming client across **Apple (iOS, iPadOS, macOS, tvOS, visionOS)**, **Linux / Steam Deck**, **Windows**, and **Android**.
 
 > **Independent, unofficial open-source project.** PrismPlay is built by Spencer Shulem · Context Limit and is not affiliated with, endorsed by, or sponsored by NVIDIA, Microsoft, Sony Interactive Entertainment, Amazon, or Boosteroid. All streaming sessions use your own legitimate accounts, subscriptions, or consoles.
 
@@ -30,6 +30,8 @@
 
 ## Building Locally
 
+### 1. Apple (iOS, iPadOS, macOS, tvOS, visionOS)
+
 Requires Xcode 16+ (or Xcode 26+ for Liquid Glass SDK) and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
 
 ```bash
@@ -39,12 +41,52 @@ xcodegen generate
 open PrismPlay.xcodeproj
 ```
 
-Choose `PrismPlayiOS`, `PrismPlayMac`, or `PrismPlayVision` (update `DEVELOPMENT_TEAM` in `project.yml` to your own Apple Developer team for physical devices).
+Choose `PrismPlayiOS`, `PrismPlayMac`, `PrismPlayTV`, or `PrismPlayVision` (update `DEVELOPMENT_TEAM` in `project.yml` to your own Apple Developer team for physical devices).
 
 Run Swift package unit tests across all core modules:
 
 ```bash
 for pkg in Packages/*; do swift test --package-path "$pkg"; done
+```
+
+---
+
+### 2. Shared Rust Protocol Core (`crates/`)
+
+Powers the Linux, Steam Deck, and Windows desktop clients over stdio JSON-RPC (`prism-core-bridge`):
+
+```bash
+cd crates
+cargo test --workspace
+cargo build --release -p prism-cli
+./target/release/prism-core-bridge --self-check
+```
+
+---
+
+### 3. Linux, Steam Deck (Gaming Mode), & Windows (`desktop/`)
+
+Requires **Node.js 22+**, **pnpm**, and a built `prism-core-bridge` binary in `crates/target/release/`:
+
+```bash
+cd desktop
+pnpm install
+pnpm run typecheck && pnpm run test && pnpm run build
+pnpm run dist:linux   # AppImage, .deb, .tar.gz (Linux / Steam Deck)
+pnpm run dist:win     # NSIS Installer & Portable .exe (Windows)
+```
+
+For **Steam Deck Gaming Mode**, run `./desktop/scripts/add-to-steam.sh` or add the AppImage / Flatpak ([`desktop/flatpak/com.spencershulem.PrismPlay.yml`](desktop/flatpak/com.spencershulem.PrismPlay.yml)) as a Non-Steam Game with `--fullscreen --steam-deck` (enables 1280×800 90Hz preset, controller spatial D-Pad/stick navigation, and VA-API / Vulkan hardware decode).
+
+---
+
+### 4. Android (`android/`)
+
+Native **Kotlin + Jetpack Compose (Material 3)** client with `MediaCodec` 10-bit HEVC/AV1 inspection, 120Hz/HDR display mode selection, hardware controller (`KeyEvent` / `MotionEvent`) mapping, persistent WebView portals, and Android TV / foldable adaptive navigation:
+
+```bash
+cd android
+./gradlew testDebugUnitTest assembleDebug
 ```
 
 ---

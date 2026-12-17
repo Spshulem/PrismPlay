@@ -1,0 +1,33 @@
+app-id: com.spencershulem.PrismPlay
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+base: org.electronjs.Electron2.BaseApp
+base-version: '24.08'
+command: prismplay-launch
+finish-args:
+  - --socket=wayland
+  - --socket=x11
+  - --device=all
+  - --share=ipc
+  - --share=network
+  - --socket=pulseaudio
+  - --talk-name=org.freedesktop.ScreenSaver
+  - --talk-name=org.freedesktop.Notifications
+modules:
+  - name: prismplay
+    buildsystem: simple
+    build-commands:
+      - install -d /app/prismplay
+      - cp -r dist/* /app/prismplay/
+      - install -Dm755 bin/prism-core-bridge /app/bin/prism-core-bridge
+      - install -Dm644 flatpak/com.spencershulem.PrismPlay.desktop /app/share/applications/com.spencershulem.PrismPlay.desktop
+      - install -Dm644 flatpak/com.spencershulem.PrismPlay.metainfo.xml /app/share/metainfo/com.spencershulem.PrismPlay.metainfo.xml
+      - install -Dm644 flatpak/com.spencershulem.PrismPlay.png /app/share/icons/hicolor/512x512/apps/com.spencershulem.PrismPlay.png
+      - |
+        cat <<'EOF' > /app/bin/prismplay-launch
+        #!/bin/bash
+        export TMPDIR="${XDG_RUNTIME_DIR}/app/${FLATPAK_ID}"
+        exec zypak-wrapper /app/prismplay/prismplay --enable-features=VaapiVideoDecodeLinuxGL,VaapiVideoDecoder,Vulkan,UseOzonePlatform --ozone-platform-hint=auto --fullscreen "$@"
+        EOF
+      - chmod +x /app/bin/prismplay-launch

@@ -1,0 +1,376 @@
+use prism_core::feedback::{submit_feedback, FeedbackSubmission};
+use prism_core::gfn::auth::{
+    adopt_portal_token, await_loopback_code, bind_loopback_listener, build_authorize_url,
+    exchange_code_for_tokens, generate_pkce,
+};
+use prism_core::gfn::catalog::fetch_catalog;
+use prism_core::gfn::cloudmatch::{allocate_session, fetch_server_info};
+use prism_core::gfn::input::encode_gamepad;
+use prism_core::gfn::sdp::{inject_bitrate_kbps, normalize_remote_offer, prefer_codec};
+use prism_core::gfn::GFNEndpoints;
+use prism_core::models::{
+    CatalogItem, GamepadInputState, ManualHostEntry, ProviderDescriptor, StreamQualityConfig,
+    StreamVideoCodec,
+};
+use prism_core::network::send_wol;
+use prism_core::storage::LocalStore;
+use prism_core::xbox::{poll_device_code_sign_in, start_device_code_sign_in};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+#[derive(Deserialize)]
+struct RpcRequest {
+    id: Value,
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+#[derive(Serialize)]
+struct RpcResponse {
+    id: Value,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("prism-core-bridge {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if args.iter().any(|a| a == "--self-check") {
+        let descriptors = ProviderDescriptor::all_descriptors();
+        let quality = StreamQualityConfig::steam_deck_preset();
+        let pkt = encode_gamepad(
+            GamepadInputState {
+                controller_index: 0,
+                buttons: 0x1000,
+                left_trigger: 1.0,
+                right_trigger: 0.0,
+                left_stick_x: 0.0,
+                left_stick_y: 0.0,
+                right_stick_x: 0.0,
+                right_stick_y: 0.0,
+            },
+            1,
+            3,
+            1000,
+        );
+        println!(
+            "{}",
+            json!({
+                "ok": true,
+                "version": env!("CARGO_PKG_VERSION"),
+                "providerCount": descriptors.len(),
+                "steamDeckPreset": quality.effective_dimensions(),
+                "nvstPacketBytes": pkt.len()
+            })
+        );
+        return;
+    }
+
+    if !args.iter().any(|a| a == "--stdio-rpc") {
+        eprintln!("Usage: prism-core-bridge [--stdio-rpc | --self-check | --version]");
+        std::process::exit(2);
+    }
+
+    let store = LocalStore::default_store().expect("failed to initialize PrismPlay config dir");
+    let client = reqwest::Client::builder()
+        .user_agent(GFNEndpoints::USER_AGENT)
+        .build()
+        .expect("failed to construct reqwest client");
+
+    let stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+    let mut lines = BufReader::new(stdin).lines();
+
+    while let Ok(Some(line)) = lines.next_line().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let resp = match serde_json::from_str::<RpcRequest>(trimmed) {
+            Ok(req) => match handle_rpc(&store, &client, &req.method, req.params).await {
+                Ok(result) => RpcResponse {
+                    id: req.id,
+                    ok: true,
+                    result: Some(result),
+                    error: None,
+                },
+                Err(err) => RpcResponse {
+                    id: req.id,
+                    ok: false,
+                    result: None,
+                    error: Some(err),
+                },
+            },
+            Err(err) => RpcResponse {
+                id: Value::Null,
+                ok: false,
+                result: None,
+                error: Some(format!("Invalid JSON-RPC request: {err}")),
+            },
+        };
+        if let Ok(encoded) = serde_json::to_string(&resp) {
+            let _ = stdout.write_all(encoded.as_bytes()).await;
+            let _ = stdout.write_all(b"\n").await;
+            let _ = stdout.flush().await;
+        }
+    }
+}
+
+async fn handle_rpc(
+    store: &LocalStore,
+    client: &reqwest::Client,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    match method {
+        "health" => Ok(json!({
+            "ok": true,
+            "version": env!("CARGO_PKG_VERSION"),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "steamDeck": std::env::var("SteamDeck").as_deref() == Ok("1")
+                || std::env::var("GAMESCOPE_WAYLAND_DISPLAY").is_ok(),
+            "gfnSignedIn": store.load_gfn_tokens().is_some(),
+        })),
+        "list_providers" => Ok(json!(ProviderDescriptor::all_descriptors())),
+        "load_state" => {
+            let mut state = store.load_state();
+            if let Some(w) = params.get("displayWidth").and_then(|v| v.as_u64()) {
+                state.quality.display_native_width = w as u32;
+            }
+            if let Some(h) = params.get("displayHeight").and_then(|v| v.as_u64()) {
+                state.quality.display_native_height = h as u32;
+            }
+            Ok(json!({
+                "state": state,
+                "gfnSignedIn": store.load_gfn_tokens().is_some()
+            }))
+        }
+        "save_quality" => {
+            let quality: StreamQualityConfig =
+                serde_json::from_value(params).map_err(|e| e.to_string())?;
+            let mut state = store.load_state();
+            state.quality = quality;
+            store.save_state(&state).map_err(|e| e.to_string())?;
+            Ok(json!({ "saved": true }))
+        }
+        "save_favorites" => {
+            let favorites: Vec<CatalogItem> =
+                serde_json::from_value(params).map_err(|e| e.to_string())?;
+            let mut state = store.load_state();
+            state.favorites = favorites;
+            store.save_state(&state).map_err(|e| e.to_string())?;
+            Ok(json!({ "saved": true }))
+        }
+        "save_recents" => {
+            let recents: Vec<CatalogItem> =
+                serde_json::from_value(params).map_err(|e| e.to_string())?;
+            let mut state = store.load_state();
+            state.recents = recents;
+            store.save_state(&state).map_err(|e| e.to_string())?;
+            Ok(json!({ "saved": true }))
+        }
+        "save_hosts" => {
+            let hosts: Vec<ManualHostEntry> =
+                serde_json::from_value(params).map_err(|e| e.to_string())?;
+            let mut state = store.load_state();
+            state.hosts = hosts;
+            store.save_state(&state).map_err(|e| e.to_string())?;
+            Ok(json!({ "saved": true }))
+        }
+        "gfn_adopt_token" => {
+            let jwt = params
+                .get("jwt")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing jwt".to_string())?;
+            let existing = store.load_gfn_tokens();
+            if let Some(tokens) = adopt_portal_token(jwt, existing.as_ref()) {
+                store.save_gfn_tokens(&tokens).map_err(|e| e.to_string())?;
+                return Ok(json!({ "signedIn": true, "displayName": tokens.display_name }));
+            }
+            Ok(json!({ "signedIn": false }))
+        }
+        "gfn_sign_out" => {
+            store.delete_gfn_tokens().map_err(|e| e.to_string())?;
+            Ok(json!({ "signedIn": false }))
+        }
+        "gfn_start_oauth" => {
+            let pkce = generate_pkce();
+            let (listener, port) = bind_loopback_listener().await.map_err(|e| e.to_string())?;
+            let redirect_uri = format!("http://localhost:{port}");
+            let state = format!("prism-{}", std::process::id());
+            let nonce = format!("nonce-{}", chrono::Utc::now().timestamp_millis());
+            let client_id = if params.get("steamDeck").and_then(|v| v.as_bool()) == Some(true) {
+                GFNEndpoints::STEAM_DECK_CLIENT_ID
+            } else {
+                GFNEndpoints::CLIENT_ID
+            };
+            let auth_url = build_authorize_url(
+                &redirect_uri,
+                &pkce,
+                &state,
+                &nonce,
+                GFNEndpoints::DEFAULT_IDP_ID,
+                client_id,
+            )
+            .map_err(|e| e.to_string())?;
+
+            // Allow returning the auth URL immediately if openOnly is set, or block awaiting loopback callback
+            if params.get("awaitCallback").and_then(|v| v.as_bool()) == Some(false) {
+                return Ok(json!({ "authorizeUrl": auth_url, "redirectUri": redirect_uri }));
+            }
+
+            let code = await_loopback_code(listener, &state)
+                .await
+                .map_err(|e| e.to_string())?;
+            let tokens = exchange_code_for_tokens(
+                client,
+                &code,
+                &redirect_uri,
+                &pkce.verifier,
+                GFNEndpoints::DEFAULT_STREAMING_URL,
+                client_id,
+                GFNEndpoints::DEFAULT_IDP_ID,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            store.save_gfn_tokens(&tokens).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "signedIn": true,
+                "authorizeUrl": auth_url,
+                "displayName": tokens.display_name
+            }))
+        }
+        "gfn_fetch_catalog" => {
+            let tokens = store
+                .load_gfn_tokens()
+                .ok_or_else(|| "Not signed in to GeForce NOW".to_string())?;
+            let device_id = store.device_id();
+            let vpc_id = match fetch_server_info(
+                client,
+                &tokens.streaming_base_url,
+                tokens.service_token(),
+                &device_id,
+            )
+            .await
+            {
+                Ok(info) => info.vpc_id.unwrap_or_else(|| "GFN-PC".into()),
+                Err(_) => "GFN-PC".into(),
+            };
+            let query = params.get("query").and_then(|v| v.as_str());
+            let items = fetch_catalog(client, tokens.service_token(), &device_id, &vpc_id, query)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(items))
+        }
+        "gfn_allocate_session" => {
+            let tokens = store
+                .load_gfn_tokens()
+                .ok_or_else(|| "Not signed in to GeForce NOW".to_string())?;
+            let app_id = params
+                .get("appId")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing appId".to_string())?;
+            let state = store.load_state();
+            let device_id = store.device_id();
+            let client_id = tokens
+                .auth_client_id
+                .as_deref()
+                .unwrap_or(GFNEndpoints::GFN_CLIENT_ID);
+            let alloc = allocate_session(
+                client,
+                &tokens.streaming_base_url,
+                tokens.service_token(),
+                app_id,
+                &state.quality,
+                &device_id,
+                client_id,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(json!(alloc))
+        }
+        "gfn_munge_sdp" => {
+            let sdp = params
+                .get("sdp")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing sdp".to_string())?;
+            let codec: StreamVideoCodec = params
+                .get("codec")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or(StreamVideoCodec::Auto);
+            let prefer_hdr = params
+                .get("preferHdr10")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let bitrate_kbps = params
+                .get("bitrateKbps")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(75_000) as u32;
+            let step1 = normalize_remote_offer(sdp);
+            let step2 = prefer_codec(&step1, codec, prefer_hdr);
+            let step3 = inject_bitrate_kbps(&step2, bitrate_kbps);
+            Ok(json!({ "sdp": step3 }))
+        }
+        "gfn_encode_gamepad" => {
+            let input: GamepadInputState =
+                serde_json::from_value(params.get("state").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let seq = params.get("sequence").and_then(|v| v.as_u64()).unwrap_or(1) as u16;
+            let ver = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(3) as u16;
+            let ts = (chrono::Utc::now().timestamp_micros()).max(0) as u64;
+            let bytes = encode_gamepad(input, seq, ver, ts);
+            Ok(json!({ "bytes": bytes }))
+        }
+        "xbox_start_device_code" => {
+            let prompt = start_device_code_sign_in(client)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(prompt))
+        }
+        "xbox_poll_device_code" => {
+            let device_code = params
+                .get("deviceCode")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing deviceCode".to_string())?;
+            let account = poll_device_code_sign_in(client, device_code)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(account))
+        }
+        "send_wol" => {
+            let mac = params
+                .get("mac")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing mac".to_string())?;
+            let broadcast = params
+                .get("broadcastIp")
+                .and_then(|v| v.as_str())
+                .unwrap_or("255.255.255.255");
+            let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(9) as u16;
+            send_wol(mac, broadcast, port)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "sent": true }))
+        }
+        "submit_feedback" => {
+            let sub: FeedbackSubmission =
+                serde_json::from_value(params).map_err(|e| e.to_string())?;
+            let res = submit_feedback(client, None, &sub).await?;
+            Ok(json!(res))
+        }
+        other => Err(format!("Unknown RPC method: {other}")),
+    }
+}

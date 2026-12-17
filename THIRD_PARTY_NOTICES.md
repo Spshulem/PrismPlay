@@ -39,3 +39,8 @@ PrismPlay is 100% permissively licensed (MIT / Apache-2.0 / BSD-3-Clause) with *
 - **Repository:** https://github.com/livekit/webrtc-xcframework
 - **Pinned Version:** `150.7871.10`
 - **Usage in PrismPlay:** Cross-platform `LiveKitWebRTC` binary framework providing WebRTC transport across macOS, iOS, iPadOS, and visionOS.
+
+## 8. Cross-Platform Rust, Desktop, & Android Open-Source Dependencies
+- **Rust (`crates/`):** MIT / Apache-2.0 crates only (`serde`, `serde_json`, `tokio`, `reqwest` with `rustls`, `base64`, `sha2`, `rand`, `uuid`, `url`, `chrono`, `thiserror`, `directories`).
+- **Desktop (`desktop/`):** MIT / Apache-2.0 / ISC runtime dependencies (`electron`, `react`, `react-dom`, `lucide-react`, `vite`, `vitest`).
+- **Android (`android/`):** Apache-2.0 AndroidX Jetpack Compose, Material 3, OkHttp, Coil, Kotlinx Serialization, Kotlinx Coroutines, and AndroidX Browser/WebKit libraries.

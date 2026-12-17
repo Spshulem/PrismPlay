@@ -1,0 +1,516 @@
+package com.spencershulem.prismplay.providers
+
+import com.spencershulem.prismplay.core.CatalogItem
+import com.spencershulem.prismplay.core.GamepadInputState
+import com.spencershulem.prismplay.core.ProviderId
+import com.spencershulem.prismplay.core.StreamVideoCodec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+
+object GfnEndpoints {
+    const val AUTH_ENDPOINT = "https://login.nvidia.com/authorize"
+    const val TOKEN_ENDPOINT = "https://login.nvidia.com/token"
+    const val GRAPHQL_ENDPOINT = "https://games.geforce.com/graphql"
+    const val PUBLIC_CATALOG_ENDPOINT =
+        "https://static.nvidiagrid.net/supported-public-game-list/locales/gfnpc-en-US.json"
+    const val DEFAULT_STREAMING_URL = "https://prod.cloudmatchbeta.nvidiagrid.net/"
+    const val CLIENT_ID = "ZU7sPN-miLujMD95LfOQ453IB0AtjM8sMyvgJ9wCXEQ"
+    const val SCOPES = "openid consent email tk_client age"
+    const val DEFAULT_IDP_ID = "PDiAhv2kJTFeQ7WOPqiQ2tRZ7lGhR2X11dXvM4TZSxg"
+    const val GFN_CLIENT_ID = "ec7e38d4-03af-4b58-b131-cfb0495903ab"
+    const val GFN_CLIENT_VERSION = "2.0.87.131"
+    const val WEB_ORIGIN = "https://play.geforcenow.com"
+    const val WEB_REFERER = "https://play.geforcenow.com/"
+    val LOOPBACK_PORTS = intArrayOf(2259, 6460, 7119, 8870, 9096)
+    const val USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 NVIDIACEFClient/HEAD/debb5919f6 GFN-PC/$GFN_CLIENT_VERSION"
+}
+
+@Serializable
+data class GfnSessionTokens(
+    val accessToken: String,
+    val refreshToken: String? = null,
+    val idToken: String? = null,
+    val expiresAtEpochSec: Long,
+    val idTokenExpiresAtEpochSec: Long? = null,
+    val streamingBaseUrl: String = GfnEndpoints.DEFAULT_STREAMING_URL,
+    val displayName: String = "NVIDIA Member"
+) {
+    fun serviceToken(): String = idToken?.takeIf { it.isNotBlank() } ?: accessToken
+
+    fun isExpired(nowEpochSec: Long = System.currentTimeMillis() / 1000): Boolean {
+        val exp = idTokenExpiresAtEpochSec ?: expiresAtEpochSec
+        return nowEpochSec >= exp - 60
+    }
+}
+
+data class GfnPkcePair(val verifier: String, val challenge: String)
+
+object GfnClient {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private const val BROWSE_QUERY = """
+    query GetFilterBrowseResults(${'$'}vpcId: String!, ${'$'}locale: String!, ${'$'}sortString: String!, ${'$'}fetchCount: Int!, ${'$'}cursor: String!, ${'$'}filters: AppFilterFields!) {
+        apps(vpcId: ${'$'}vpcId, language: ${'$'}locale, orderBy: ${'$'}sortString, first: ${'$'}fetchCount, after: ${'$'}cursor, filters: ${'$'}filters) {
+            items {
+                id title
+                images { GAME_BOX_ART TV_BANNER HERO_IMAGE }
+                variants { id appStore gfn { status library { status selected lastPlayedDate } } }
+            }
+        }
+    }
+    """
+
+    private const val SEARCH_QUERY = """
+    query GetSearchFilterResults(${'$'}vpcId: String!, ${'$'}locale: String!, ${'$'}sortString: String!, ${'$'}fetchCount: Int!, ${'$'}cursor: String!, ${'$'}searchString: String!, ${'$'}filters: AppFilterFields!) {
+        apps(vpcId: ${'$'}vpcId, language: ${'$'}locale, orderBy: ${'$'}sortString, first: ${'$'}fetchCount, after: ${'$'}cursor, searchQuery: ${'$'}searchString, filters: ${'$'}filters) {
+            items {
+                id title
+                images { GAME_BOX_ART TV_BANNER HERO_IMAGE }
+                variants { id appStore gfn { status library { status selected lastPlayedDate } } }
+            }
+        }
+    }
+    """
+
+    fun generatePkce(): GfnPkcePair {
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        val encoder = Base64.getUrlEncoder().withoutPadding()
+        val verifier = encoder.encodeToString(bytes)
+        val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.UTF_8))
+        val challenge = encoder.encodeToString(digest)
+        return GfnPkcePair(verifier, challenge)
+    }
+
+    fun buildAuthorizeUrl(
+        redirectUri: String,
+        pkce: GfnPkcePair,
+        state: String,
+        nonce: String
+    ): String {
+        fun enc(v: String) = URLEncoder.encode(v, "UTF-8")
+        return buildString {
+            append(GfnEndpoints.AUTH_ENDPOINT)
+            append("?response_type=code")
+            append("&client_id=").append(enc(GfnEndpoints.CLIENT_ID))
+            append("&redirect_uri=").append(enc(redirectUri))
+            append("&scope=").append(enc(GfnEndpoints.SCOPES))
+            append("&state=").append(enc(state))
+            append("&nonce=").append(enc(nonce))
+            append("&code_challenge=").append(enc(pkce.challenge))
+            append("&code_challenge_method=S256")
+            append("&idp_id=").append(enc(GfnEndpoints.DEFAULT_IDP_ID))
+            append("&prompt=select_account")
+        }
+    }
+
+    fun bindLoopbackSocket(): Pair<ServerSocket, Int> {
+        for (port in GfnEndpoints.LOOPBACK_PORTS) {
+            val res = runCatching { ServerSocket(port, 4, InetAddress.getByName("127.0.0.1")) }
+            if (res.isSuccess) return res.getOrThrow() to port
+        }
+        error("Could not bind any GFN loopback OAuth port")
+    }
+
+    suspend fun awaitLoopbackCode(server: ServerSocket, expectedState: String): String =
+        withContext(Dispatchers.IO) {
+            server.soTimeout = 300_000
+            server.use { srv ->
+                srv.accept().use { sock ->
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                    val reqLine = reader.readLine().orEmpty()
+                    val path = reqLine.split(" ").getOrNull(1) ?: "/"
+                    val query = path.substringAfter("?", "")
+                    val params = query.split("&").mapNotNull { kv ->
+                        val parts = kv.split("=", limit = 2)
+                        if (parts.size == 2) parts[0] to java.net.URLDecoder.decode(parts[1], "UTF-8") else null
+                    }.toMap()
+
+                    val html = "<html><body style='background:#0b111b;color:#f5f7fa;font-family:sans-serif;text-align:center;padding:40px'><h2>PrismPlay Connected</h2><p>Return to PrismPlay on your Android device.</p></body></html>"
+                    val response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${html.length}\r\nConnection: close\r\n\r\n$html"
+                    sock.getOutputStream().write(response.toByteArray())
+
+                    if (params["state"] != expectedState) {
+                        error("OAuth state mismatch")
+                    }
+                    params["code"] ?: error("Missing OAuth code")
+                }
+            }
+        }
+
+    suspend fun exchangeCodeForTokens(
+        client: OkHttpClient,
+        code: String,
+        redirectUri: String,
+        verifier: String
+    ): GfnSessionTokens = withContext(Dispatchers.IO) {
+        val body = FormBody.Builder()
+            .add("grant_type", "authorization_code")
+            .add("code", code)
+            .add("redirect_uri", redirectUri)
+            .add("client_id", GfnEndpoints.CLIENT_ID)
+            .add("code_verifier", verifier)
+            .build()
+        val req = Request.Builder().url(GfnEndpoints.TOKEN_ENDPOINT).post(body).build()
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) error("Token exchange HTTP ${resp.code}: $raw")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val accessToken = obj["access_token"]?.jsonPrimitive?.content ?: error("Missing access_token")
+            val refreshToken = obj["refresh_token"]?.jsonPrimitive?.content
+            val idToken = obj["id_token"]?.jsonPrimitive?.content
+            val expiresIn = obj["expires_in"]?.jsonPrimitive?.content?.toLongOrNull() ?: 3600L
+            GfnSessionTokens(
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                idToken = idToken,
+                expiresAtEpochSec = System.currentTimeMillis() / 1000 + expiresIn,
+                idTokenExpiresAtEpochSec = idToken?.let(::parseJwtExpiry)
+            )
+        }
+    }
+
+    fun adoptPortalToken(jwt: String, existing: GfnSessionTokens?): GfnSessionTokens? {
+        val trimmed = jwt.trim()
+        if (trimmed.isEmpty()) return existing
+        if (existing != null && existing.refreshToken != null && !existing.isExpired()) {
+            return existing
+        }
+        val exp = parseJwtExpiry(trimmed) ?: (System.currentTimeMillis() / 1000 + 3600L)
+        return GfnSessionTokens(
+            accessToken = trimmed,
+            refreshToken = null,
+            idToken = trimmed,
+            expiresAtEpochSec = exp,
+            idTokenExpiresAtEpochSec = exp,
+            displayName = "Portal Session"
+        )
+    }
+
+    fun parseJwtExpiry(jwt: String): Long? = runCatching {
+        val parts = jwt.split('.')
+        if (parts.size < 2) return null
+        val payload = Base64.getUrlDecoder().decode(parts[1]).toString(Charsets.UTF_8)
+        json.parseToJsonElement(payload).jsonObject["exp"]?.jsonPrimitive?.content?.toLongOrNull()
+    }.getOrNull()
+
+    fun buildLibraryGraphQlPayload(vpcId: String, fetchCount: Int = 120): String {
+        val body = JsonObject(
+            mapOf(
+                "query" to JsonPrimitive(BROWSE_QUERY),
+                "variables" to JsonObject(
+                    mapOf(
+                        "vpcId" to JsonPrimitive(vpcId),
+                        "locale" to JsonPrimitive("en_US"),
+                        "sortString" to JsonPrimitive("variants.gfn.library.lastPlayedDate:DESC,computedValues.libraryAddedDate:DESC,sortName:ASC"),
+                        "fetchCount" to JsonPrimitive(fetchCount),
+                        "cursor" to JsonPrimitive(""),
+                        "filters" to JsonObject(
+                            mapOf(
+                                "variants" to JsonObject(
+                                    mapOf(
+                                        "gfn" to JsonObject(
+                                            mapOf(
+                                                "library" to JsonObject(
+                                                    mapOf("status" to JsonObject(mapOf("notEquals" to JsonPrimitive("NOT_OWNED"))))
+                                                )
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        return body.toString()
+    }
+
+    fun buildBrowseOrSearchGraphQlPayload(vpcId: String, query: String?, fetchCount: Int = 120): String {
+        val trimmed = query?.trim().orEmpty()
+        val isSearch = trimmed.isNotEmpty()
+        val vars = linkedMapOf(
+            "vpcId" to JsonPrimitive(vpcId),
+            "locale" to JsonPrimitive("en_US"),
+            "sortString" to JsonPrimitive(if (isSearch) "itemMetadata.relevance:DESC,sortName:ASC" else "sortName:ASC"),
+            "fetchCount" to JsonPrimitive(fetchCount),
+            "cursor" to JsonPrimitive(""),
+            "filters" to JsonObject(emptyMap())
+        )
+        if (isSearch) {
+            vars["searchString"] = JsonPrimitive(trimmed)
+        }
+        return JsonObject(
+            mapOf(
+                "query" to JsonPrimitive(if (isSearch) SEARCH_QUERY else BROWSE_QUERY),
+                "variables" to JsonObject(vars)
+            )
+        ).toString()
+    }
+
+    fun parseGraphQlCatalog(jsonText: String): List<CatalogItem> = runCatching {
+        val root = json.parseToJsonElement(jsonText).jsonObject
+        val items = root["data"]?.jsonObject?.get("apps")?.jsonObject?.get("items")?.jsonArray
+            ?: return emptyList()
+        val inLibStatuses = setOf("IN_LIBRARY", "MANUAL", "PLATFORM_SYNC")
+
+        items.mapNotNull { elem ->
+            val obj = elem.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val title = obj["title"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val variants = (obj["variants"] as? JsonArray)?.map { it.jsonObject }.orEmpty()
+
+            fun isLib(v: JsonObject): Boolean {
+                val lib = v["gfn"]?.jsonObject?.get("library")?.jsonObject ?: return false
+                if (lib["selected"]?.jsonPrimitive?.booleanOrNull == true) return true
+                return lib["status"]?.jsonPrimitive?.content in inLibStatuses
+            }
+
+            val primary = variants.firstOrNull {
+                !it["gfn"]?.jsonObject?.get("library")?.jsonObject?.get("lastPlayedDate")?.jsonPrimitive?.content.isNullOrBlank()
+            } ?: variants.firstOrNull {
+                it["gfn"]?.jsonObject?.get("library")?.jsonObject?.get("selected")?.jsonPrimitive?.booleanOrNull == true
+            } ?: variants.firstOrNull(::isLib)
+                ?: variants.firstOrNull()
+
+            val store = primary?.get("appStore")?.jsonPrimitive?.content
+            val launchId = primary?.get("id")?.jsonPrimitive?.content ?: id
+            val inLibrary = variants.any(::isLib)
+            val lastPlayed = variants.mapNotNull {
+                it["gfn"]?.jsonObject?.get("library")?.jsonObject?.get("lastPlayedDate")?.jsonPrimitive?.content?.takeIf { s -> s.isNotEmpty() }
+            }.maxOrNull()
+
+            val meta = linkedMapOf("launchAppId" to launchId)
+            if (inLibrary) meta["gfnInLibrary"] = "true"
+            if (lastPlayed != null) meta["gfnLastPlayedDate"] = lastPlayed
+
+            val images = obj["images"]?.jsonObject
+            val rawArt = listOf("GAME_BOX_ART", "TV_BANNER", "HERO_IMAGE").firstNotNullOfOrNull { key ->
+                images?.get(key)?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            }
+            val artworkUrl = rawArt?.let { raw ->
+                if (raw.contains("img.nvidiagrid.net") && !raw.contains(";w=")) "$raw;f=webp;w=360" else raw
+            }
+
+            CatalogItem(
+                id = id,
+                providerId = ProviderId.GEFORCE_NOW,
+                title = title,
+                subtitle = store ?: "Cloud PC",
+                artworkUrl = artworkUrl,
+                storefront = store,
+                isConsoleTarget = false,
+                supportsHdr = true,
+                supports120Hz = true,
+                metadata = meta
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    suspend fun fetchCatalog(
+        client: OkHttpClient,
+        token: String,
+        deviceId: String,
+        query: String? = null,
+        vpcId: String = "GFN-PC"
+    ): List<CatalogItem> = withContext(Dispatchers.IO) {
+        val trimmed = query?.trim().orEmpty()
+
+        fun postGql(payload: String): List<CatalogItem> {
+            val req = Request.Builder()
+                .url(GfnEndpoints.GRAPHQL_ENDPOINT)
+                .header("User-Agent", GfnEndpoints.USER_AGENT)
+                .header("Authorization", "GFNJWT $token")
+                .header("nv-client-id", GfnEndpoints.GFN_CLIENT_ID)
+                .header("nv-client-streamer", "NVIDIA-CLASSIC")
+                .header("nv-client-type", "NATIVE")
+                .header("nv-device-os", "WINDOWS")
+                .header("x-device-id", deviceId)
+                .header("Origin", GfnEndpoints.WEB_ORIGIN)
+                .header("Referer", GfnEndpoints.WEB_REFERER)
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 401) error("NVIDIA session expired (HTTP 401)")
+                if (!resp.isSuccessful) return emptyList()
+                return parseGraphQlCatalog(resp.body?.string().orEmpty())
+            }
+        }
+
+        val libraryItems = if (trimmed.isEmpty()) {
+            postGql(buildLibraryGraphQlPayload(vpcId))
+        } else {
+            emptyList()
+        }
+
+        val browseItems = postGql(buildBrowseOrSearchGraphQlPayload(vpcId, trimmed))
+        if (trimmed.isNotEmpty()) {
+            return@withContext browseItems.sortedByDescending { item ->
+                val played = item.metadata["gfnLastPlayedDate"].orEmpty()
+                val inLib = if (item.metadata["gfnInLibrary"] == "true") "1" else "0"
+                if (played.isNotEmpty()) "2$played" else inLib
+            }
+        }
+
+        if (libraryItems.isEmpty()) return@withContext browseItems
+        val seen = HashSet<String>()
+        val combined = ArrayList<CatalogItem>(libraryItems.size + browseItems.size)
+        for (item in libraryItems) if (seen.add(item.id)) combined.add(item)
+        for (item in browseItems) if (seen.add(item.id)) combined.add(item)
+        combined
+    }
+}
+
+object GfnSdpMunger {
+    fun normalizeRemoteOffer(sdp: String): String {
+        val sep = if (sdp.contains("\r\n")) "\r\n" else "\n"
+        val h264Re = Regex("profile-level-id=([0-9a-fA-F]{4})([0-9a-fA-F]{2})")
+        val av1Re = Regex("level-idx=(\\d+)")
+        val h265Re = Regex("level-id=(\\d+)")
+
+        return sdp.split(sep).joinToString(sep) { line ->
+            if (!line.startsWith("a=fmtp:")) return@joinToString line
+            var out = line.replace("tier-flag=1", "tier-flag=0", ignoreCase = true)
+            out = h264Re.replace(out) { m ->
+                val lvl = m.groupValues[2].toIntOrNull(16) ?: 0
+                if (lvl > 0x34) "profile-level-id=${m.groupValues[1]}34" else m.value
+            }
+            out = av1Re.replace(out) { m ->
+                val lvl = m.groupValues[1].toIntOrNull() ?: 0
+                if (lvl > 16) "level-idx=16" else m.value
+            }
+            if (out.contains("profile-id=2")) {
+                out = h265Re.replace(out) { m ->
+                    val lvl = m.groupValues[1].toIntOrNull() ?: 0
+                    if (lvl > 153) "level-id=153" else m.value
+                }
+            }
+            out
+        }
+    }
+
+    fun preferCodec(sdp: String, codec: StreamVideoCodec, preferTenBit: Boolean): String {
+        val target = when (codec) {
+            StreamVideoCodec.H264 -> "h264"
+            StreamVideoCodec.AUTO, StreamVideoCodec.HEVC_MAIN10 -> "h265"
+            StreamVideoCodec.AV1 -> "av1"
+        }
+        val sep = if (sdp.contains("\r\n")) "\r\n" else "\n"
+        val lines = sdp.split(sep)
+        val allowed = mutableSetOf<String>()
+        var inVideo = false
+
+        for (line in lines) {
+            if (line.startsWith("m=video")) { inVideo = true; continue }
+            if (line.startsWith("m=")) { inVideo = false; continue }
+            if (inVideo && line.startsWith("a=rtpmap:")) {
+                val parts = line.removePrefix("a=rtpmap:").split(" ")
+                if (parts.size >= 2) {
+                    val name = parts[1].substringBefore("/").lowercase()
+                    if (name == target || (target == "h265" && name == "hevc")) allowed.add(parts[0])
+                }
+            }
+        }
+        if (allowed.isEmpty()) return sdp
+
+        val preferred = if (preferTenBit) "profile-id=2" else "profile-id=1"
+        val h265Preferred = allowed.filterTo(mutableSetOf()) { pt ->
+            lines.any { it.startsWith("a=fmtp:$pt ") && it.contains(preferred) }
+        }
+
+        inVideo = false
+        return lines.mapNotNull { line ->
+            if (line.startsWith("m=video")) {
+                inVideo = true
+                val parts = line.split(" ")
+                if (parts.size > 3 && parts[1] != "0") {
+                    val header = parts.take(3)
+                    val pts = parts.drop(3)
+                    val ordered = if (target == "h265") {
+                        pts.filter { it in h265Preferred } + pts.filter { it in allowed && it !in h265Preferred }
+                    } else {
+                        pts.filter { it in allowed }
+                    }
+                    if (ordered.isNotEmpty()) return@mapNotNull (header + ordered).joinToString(" ")
+                }
+                return@mapNotNull line
+            }
+            if (line.startsWith("m=")) inVideo = false
+            if (inVideo && (line.startsWith("a=rtpmap:") || line.startsWith("a=fmtp:") || line.startsWith("a=rtcp-fb:"))) {
+                val pt = line.substringAfter(":").substringBefore(" ")
+                if (pt !in allowed) return@mapNotNull null
+            }
+            line
+        }.joinToString(sep)
+    }
+}
+
+object GfnInputCodec {
+    fun encodeGamepad(
+        state: GamepadInputState,
+        sequence: Int = 1,
+        protocolVersion: Int = 3,
+        timestampUs: Long = System.nanoTime() / 1000L
+    ): ByteArray {
+        val payloadSize = 38
+        val offset = if (protocolVersion >= 3) 16 else 0
+        val buf = ByteBuffer.allocate(offset + payloadSize)
+
+        if (protocolVersion >= 3) {
+            buf.order(ByteOrder.BIG_ENDIAN)
+            buf.put(0x23)
+            buf.putLong(timestampUs)
+            buf.put(0x26)
+            buf.put(state.controllerIndex.toByte())
+            buf.putShort(sequence.toShort())
+            buf.put(0x21)
+            buf.putShort(payloadSize.toShort())
+        }
+
+        buf.order(ByteOrder.LITTLE_ENDIAN)
+        buf.position(offset)
+        buf.putInt(12)
+        buf.putShort(26)
+        val idx = state.controllerIndex and 3
+        buf.putShort(idx.toShort())
+        val bitmap = (1 shl idx) or (1 shl (idx + 8))
+        buf.putShort(bitmap.toShort())
+        buf.putShort(20)
+        buf.putShort(state.buttons.toShort())
+        buf.put((state.leftTrigger.coerceIn(0f, 1f) * 255f).toInt().toByte())
+        buf.put((state.rightTrigger.coerceIn(0f, 1f) * 255f).toInt().toByte())
+        buf.putShort((state.leftStickX.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+        buf.putShort((state.leftStickY.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+        buf.putShort((state.rightStickX.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+        buf.putShort((state.rightStickY.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+        buf.put(offset + 26, 0x55)
+        buf.putLong(offset + 30, timestampUs)
+        return buf.array()
+    }
+}

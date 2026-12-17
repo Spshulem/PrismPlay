@@ -4,8 +4,25 @@
 DerivedData/
 .build/
 .swiftpm/
-build/
+/build/
 PrismPlay.xcodeproj/
 *.ipa
 *.xcarchive
 Local.xcconfig
+
+# Rust core
+crates/target/
+
+# Desktop (Electron / Vite / Steam Deck / Windows)
+node_modules/
+desktop/dist/
+desktop/release/
+desktop/*.log
+
+# Android (Gradle / Kotlin)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*.iml
