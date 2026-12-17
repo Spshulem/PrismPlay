@@ -6,6 +6,18 @@
 
 ---
 
+## Download & Install
+
+| Platform | Package / Channel | Notes |
+| --- | --- | --- |
+| **Apple (iOS / iPadOS / macOS / visionOS / tvOS)** | [**Join Public TestFlight**](https://testflight.apple.com/join/fpPuEuD6) | Native MetalFX 5K / 120Hz / HDR10 Build |
+| **Steam Deck (SteamOS Gaming Mode)** | `curl -fsSL https://raw.githubusercontent.com/Spshulem/PrismPlay/main/scripts/install-steamdeck.sh \| bash` | Installs `.AppImage`, desktop entry, VA-API & controller flags |
+| **Linux (x86_64)** | [GitHub Releases](https://github.com/Spshulem/PrismPlay/releases/latest) | `.AppImage`, `.deb`, `.tar.gz`, and Flatpak manifest (`com.spencershulem.PrismPlay.yml`) |
+| **Windows (x64)** | [GitHub Releases](https://github.com/Spshulem/PrismPlay/releases/latest) | Signed/packaged NSIS Setup `.exe` & Portable `.exe` |
+| **Android & Android TV** | [GitHub Releases](https://github.com/Spshulem/PrismPlay/releases/latest) | Signed release `.apk`, Play `.aab`, and debug `.apk` |
+
+---
+
 ## Highlights
 
 - **Native 5K / 120Hz / 10-bit HDR Engine (`PrismMedia`)**

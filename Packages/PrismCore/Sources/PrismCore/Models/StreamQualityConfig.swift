@@ -509,3 +509,81 @@ public struct StreamQualityConfig: Codable, Equatable, Sendable {
         min(max(maxBitrateMbps, 15), 100) * 1000
     }
 }
+
+public struct GameProfileOverride: Codable, Equatable, Sendable {
+    public var resolution: StreamResolution?
+    public var frameRate: StreamFrameRate?
+    public var maxBitrateMbps: Int?
+    public var preferHDR10Bit: Bool?
+    public var deadzone: Float?
+    public var gyroToMouse: Bool?
+
+    public init(
+        resolution: StreamResolution? = nil,
+        frameRate: StreamFrameRate? = nil,
+        maxBitrateMbps: Int? = nil,
+        preferHDR10Bit: Bool? = nil,
+        deadzone: Float? = nil,
+        gyroToMouse: Bool? = nil
+    ) {
+        self.resolution = resolution
+        self.frameRate = frameRate
+        self.maxBitrateMbps = maxBitrateMbps
+        self.preferHDR10Bit = preferHDR10Bit
+        self.deadzone = deadzone
+        self.gyroToMouse = gyroToMouse
+    }
+}
+
+public extension StreamQualityConfig {
+    func applying(_ override: GameProfileOverride?) -> StreamQualityConfig {
+        guard let override else { return self }
+        var copy = self
+        if let resolution = override.resolution {
+            copy.resolution = resolution
+        }
+        if let frameRate = override.frameRate {
+            copy.frameRate = frameRate
+        }
+        if let maxBitrateMbps = override.maxBitrateMbps {
+            copy.maxBitrateMbps = min(max(maxBitrateMbps, 15), 100)
+        }
+        if let preferHDR = override.preferHDR10Bit {
+            copy.colorMode = preferHDR ? .hdr10Bit : .sdr8Bit
+        }
+        if let deadzone = override.deadzone {
+            let clamped = min(max(deadzone, 0.0), 0.45)
+            copy.controllerProfile.leftStickDeadzone = clamped
+            copy.controllerProfile.rightStickDeadzone = clamped
+        }
+        if let gyroToMouse = override.gyroToMouse {
+            copy.controllerProfile.enableGyroAimingToRightStick = gyroToMouse
+        }
+        return copy
+    }
+}
+
+public struct PrismSyncBundle: Codable, Equatable, Sendable {
+    public var version: Int
+    public var exportedAt: String
+    public var quality: StreamQualityConfig
+    public var favorites: [CatalogItem]
+    public var hosts: [ManualHostEntry]
+    public var gameProfiles: [String: GameProfileOverride]
+
+    public init(
+        version: Int = 1,
+        exportedAt: String = "",
+        quality: StreamQualityConfig,
+        favorites: [CatalogItem] = [],
+        hosts: [ManualHostEntry] = [],
+        gameProfiles: [String: GameProfileOverride] = [:]
+    ) {
+        self.version = version
+        self.exportedAt = exportedAt
+        self.quality = quality
+        self.favorites = favorites
+        self.hosts = hosts
+        self.gameProfiles = gameProfiles
+    }
+}

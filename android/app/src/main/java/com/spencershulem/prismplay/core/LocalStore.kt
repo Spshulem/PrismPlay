@@ -81,6 +81,55 @@ class LocalStore(context: Context) {
         }
     }
 
+    fun loadGameProfiles(): Map<String, GameProfileOverride> {
+        val raw = prefs.getString("game_profiles", null) ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, GameProfileOverride>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    fun saveGameProfiles(profiles: Map<String, GameProfileOverride>) {
+        prefs.edit().putString("game_profiles", json.encodeToString(profiles)).apply()
+    }
+
+    fun exportSyncBundleJson(): String {
+        val bundle = PrismSyncBundle(
+            version = 1,
+            exportedAt = java.time.Instant.now().toString(),
+            quality = loadQuality(),
+            favorites = loadFavorites(),
+            hosts = loadHosts(),
+            gameProfiles = loadGameProfiles()
+        )
+        return Json { ignoreUnknownKeys = true; prettyPrint = true }.encodeToString(bundle)
+    }
+
+    fun importSyncBundleJson(raw: String): Int {
+        val bundle = json.decodeFromString<PrismSyncBundle>(raw)
+        saveQuality(bundle.quality)
+        val mergedFavs = loadFavorites().toMutableList()
+        var added = 0
+        for (fav in bundle.favorites) {
+            if (mergedFavs.none { it.providerId == fav.providerId && it.id == fav.id }) {
+                mergedFavs.add(fav)
+                added++
+            }
+        }
+        saveFavorites(mergedFavs)
+
+        val mergedHosts = loadHosts().toMutableList()
+        for (host in bundle.hosts) {
+            if (mergedHosts.none { it.providerId == host.providerId && it.address == host.address && it.port == host.port }) {
+                mergedHosts.add(host)
+                added++
+            }
+        }
+        saveHosts(mergedHosts)
+
+        val mergedProfiles = loadGameProfiles().toMutableMap()
+        mergedProfiles.putAll(bundle.gameProfiles)
+        saveGameProfiles(mergedProfiles)
+        return added
+    }
+
     companion object {
         const val MAX_RECENTS = 12
 

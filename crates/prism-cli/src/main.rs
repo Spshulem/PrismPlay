@@ -12,10 +12,16 @@ use prism_core::gfn::input::encode_gamepad;
 use prism_core::gfn::sdp::{inject_bitrate_kbps, normalize_remote_offer, prefer_codec};
 use prism_core::gfn::GFNEndpoints;
 use prism_core::models::{
-    CatalogItem, GamepadInputState, ManualHostEntry, ProviderDescriptor, StreamQualityConfig,
-    StreamVideoCodec,
+    CatalogItem, GameProfileOverride, GamepadInputState, ManualHostEntry, PrismSyncBundle,
+    ProviderDescriptor, StreamQualityConfig, StreamVideoCodec,
+};
+use prism_core::moonlight::{
+    encode_gamepad as encode_moonlight_gamepad, launch_app as moonlight_launch_app,
 };
 use prism_core::network::{discover_ps_consoles, query_moonlight_host, send_ps_wakeup, send_wol};
+use prism_core::playstation::{
+    encode_dualsense_input, probe_console_session as ps_probe_console,
+};
 use prism_core::storage::LocalStore;
 use prism_core::xbox::{
     acquire_streaming_context, exchange_ice, exchange_sdp, fetch_cloud_catalog, fetch_consoles,
@@ -518,6 +524,85 @@ async fn handle_rpc(
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "info": info, "apps": apps }))
+        }
+        "moonlight_launch_app" => {
+            let address = params
+                .get("address")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing address".to_string())?;
+            let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(47989) as u16;
+            let app_id = params.get("appId").and_then(|v| v.as_str()).unwrap_or("0");
+            let state = store.load_state();
+            let unique_id = store.device_id();
+            let res = moonlight_launch_app(client, address, port, app_id, &unique_id, &state.quality)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(res))
+        }
+        "moonlight_encode_gamepad" => {
+            let input: GamepadInputState =
+                serde_json::from_value(params.get("state").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            Ok(json!({ "bytes": encode_moonlight_gamepad(input) }))
+        }
+        "ps_encode_dualsense" => {
+            let input: GamepadInputState =
+                serde_json::from_value(params.get("state").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let seq = params.get("sequence").and_then(|v| v.as_u64()).unwrap_or(1) as u16;
+            Ok(json!({ "bytes": encode_dualsense_input(input, seq) }))
+        }
+        "ps_connect_probe" => {
+            let address = params
+                .get("address")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing address".to_string())?;
+            let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(9302) as u16;
+            let res = ps_probe_console(address, port)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(res))
+        }
+        "save_game_profile" => {
+            let key = params
+                .get("key")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing key".to_string())?
+                .to_string();
+            let profile: GameProfileOverride =
+                serde_json::from_value(params.get("profile").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let mut state = store.load_state();
+            state.game_profiles.insert(key, profile);
+            store.save_state(&state).map_err(|e| e.to_string())?;
+            Ok(json!({ "saved": true, "gameProfiles": state.game_profiles }))
+        }
+        "delete_game_profile" => {
+            let key = params
+                .get("key")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing key".to_string())?;
+            let mut state = store.load_state();
+            state.game_profiles.remove(key);
+            store.save_state(&state).map_err(|e| e.to_string())?;
+            Ok(json!({ "deleted": true, "gameProfiles": state.game_profiles }))
+        }
+        "export_sync_bundle" => {
+            let state = store.load_state();
+            let bundle = PrismSyncBundle::from_state(&state);
+            let raw = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+            Ok(json!({ "bundleJson": raw, "bundle": bundle }))
+        }
+        "import_sync_bundle" => {
+            let raw = params
+                .get("bundleJson")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing bundleJson".to_string())?;
+            let bundle: PrismSyncBundle = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+            let mut state = store.load_state();
+            let merged_count = bundle.merge_into(&mut state);
+            store.save_state(&state).map_err(|e| e.to_string())?;
+            Ok(json!({ "mergedCount": merged_count, "state": state }))
         }
         "send_wol" => {
             let mac = params

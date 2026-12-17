@@ -8,6 +8,7 @@ import com.spencershulem.prismplay.core.CatalogItem
 import com.spencershulem.prismplay.core.FeedbackCategory
 import com.spencershulem.prismplay.core.FeedbackClient
 import com.spencershulem.prismplay.core.FeedbackSubmission
+import com.spencershulem.prismplay.core.GameProfileOverride
 import com.spencershulem.prismplay.core.LocalStore
 import com.spencershulem.prismplay.core.ManualHostEntry
 import com.spencershulem.prismplay.core.ProviderDescriptor
@@ -17,6 +18,7 @@ import com.spencershulem.prismplay.core.WolAndDiscovery
 import com.spencershulem.prismplay.providers.GfnClient
 import com.spencershulem.prismplay.providers.GfnEndpoints
 import com.spencershulem.prismplay.providers.GfnSessionAllocation
+import com.spencershulem.prismplay.providers.XboxActiveSession
 import com.spencershulem.prismplay.providers.XboxClient
 import com.spencershulem.prismplay.providers.XboxDeviceCodePrompt
 import com.spencershulem.prismplay.providers.XboxOffering
@@ -45,11 +47,15 @@ data class PrismUiState(
     val gfnSignedIn: Boolean = false,
     val xboxSignedIn: Boolean = false,
     val quality: StreamQualityConfig = StreamQualityConfig(),
+    val gameProfiles: Map<String, GameProfileOverride> = emptyMap(),
     val capabilities: AndroidMediaCapabilities? = null,
     val activeStreamItem: CatalogItem? = null,
+    val activeEffectiveQuality: StreamQualityConfig = StreamQualityConfig(),
     val activeGfnSession: GfnSessionAllocation? = null,
+    val activeXboxSession: XboxActiveSession? = null,
     val streamStatus: String? = null,
     val showVirtualGamepad: Boolean = false,
+    val showTelemetryHud: Boolean = true,
     val isSelfTestActive: Boolean = false,
     val noticeMessage: String? = null,
     val xboxPrompt: XboxDeviceCodePrompt? = null,
@@ -83,6 +89,8 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
             gfnSignedIn = gfnTokens != null,
             xboxSignedIn = xboxAcc != null,
             quality = initialQuality,
+            activeEffectiveQuality = initialQuality,
+            gameProfiles = store.loadGameProfiles(),
             capabilities = caps
         )
         inputHub.refreshConnectedName()
@@ -323,6 +331,59 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(showVirtualGamepad = !it.showVirtualGamepad) }
     }
 
+    fun toggleTelemetryHud() {
+        _uiState.update { it.copy(showTelemetryHud = !it.showTelemetryHud) }
+    }
+
+    fun saveGameProfile(key: String, profile: GameProfileOverride) {
+        _uiState.update { cur ->
+            val next = cur.gameProfiles + (key to profile)
+            store.saveGameProfiles(next)
+            cur.copy(gameProfiles = next)
+        }
+    }
+
+    fun deleteGameProfile(key: String) {
+        _uiState.update { cur ->
+            val next = cur.gameProfiles - key
+            store.saveGameProfiles(next)
+            cur.copy(gameProfiles = next)
+        }
+    }
+
+    fun exportSyncBundleJson(): String = store.exportSyncBundleJson()
+
+    fun importSyncBundleJson(raw: String): String = runCatching {
+        val added = store.importSyncBundleJson(raw)
+        val caps = _uiState.value.capabilities
+        val q = store.loadQuality().let { loaded ->
+            if (caps != null) loaded.copy(displayNativeWidth = caps.displayWidth, displayNativeHeight = caps.displayHeight)
+            else loaded
+        }
+        _uiState.update {
+            it.copy(
+                quality = q,
+                favorites = store.loadFavorites(),
+                hosts = store.loadHosts(),
+                gameProfiles = store.loadGameProfiles(),
+                noticeMessage = "Imported sync bundle ($added new favorite/host entries)."
+            )
+        }
+        "Imported bundle ($added new entries merged)."
+    }.getOrElse { err ->
+        "Import failed: ${err.message}"
+    }
+
+    fun xboxExchangeSdpBlocking(offerSdp: String): String {
+        val session = _uiState.value.activeXboxSession ?: error("No active Xbox session")
+        return XboxClient.exchangeSdpBlocking(httpClient, session.context, session.sessionUrl, offerSdp)
+    }
+
+    fun xboxExchangeIceBlocking(candidatesJson: String): String {
+        val session = _uiState.value.activeXboxSession ?: return "[]"
+        return XboxClient.exchangeIceBlocking(httpClient, session.context, session.sessionUrl, candidatesJson)
+    }
+
     fun toggleFavorite(item: CatalogItem) {
         _uiState.update { cur ->
             val exists = cur.favorites.any { it.providerId == item.providerId && it.id == item.id }
@@ -343,6 +404,9 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun launchItem(item: CatalogItem) {
         streamPollJob?.cancel()
+        val effectiveQuality = _uiState.value.quality.applying(
+            _uiState.value.gameProfiles["${item.providerId.wireValue}:${item.id}"]
+        )
         _uiState.update { cur ->
             val nextRecents = (listOf(item) + cur.recents.filterNot {
                 it.providerId == item.providerId && it.id == item.id
@@ -351,7 +415,9 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
             cur.copy(
                 recents = nextRecents,
                 activeStreamItem = item,
+                activeEffectiveQuality = effectiveQuality,
                 activeGfnSession = null,
+                activeXboxSession = null,
                 streamStatus = null,
                 isSelfTestActive = false
             )
@@ -373,7 +439,7 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
                         baseUrl = GfnEndpoints.DEFAULT_STREAMING_URL,
                         token = tokens.serviceToken(),
                         appId = appId,
-                        quality = _uiState.value.quality,
+                        quality = effectiveQuality,
                         deviceId = store.deviceId()
                     )
                     while (isActive && alloc.signalingUrl.isNullOrBlank() && (alloc.status == 0 || alloc.status == 1)) {
@@ -401,6 +467,38 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
                     _uiState.update { it.copy(streamStatus = "CloudMatch error: ${err.message}") }
                 }
             }
+        } else if (item.providerId == ProviderId.XBOX_CLOUD || item.providerId == ProviderId.XBOX_REMOTE) {
+            val account = store.loadXboxAccount()
+            if (account == null) {
+                _uiState.update {
+                    it.copy(streamStatus = "Sign in via Xbox Code first or use Xbox Web Portal.")
+                }
+                return
+            }
+            val isRemote = item.providerId == ProviderId.XBOX_REMOTE
+            val targetId = if (isRemote) (item.metadata["consoleId"] ?: item.id) else (item.metadata["titleId"] ?: item.id)
+            streamPollJob = viewModelScope.launch {
+                _uiState.update { it.copy(streamStatus = "Provisioning Xbox WebRTC session...") }
+                runCatching {
+                    val ctx = XboxClient.acquireContext(
+                        httpClient,
+                        account,
+                        if (isRemote) XboxOffering.HOME else XboxOffering.CLOUD
+                    )
+                    val sess = XboxClient.startSession(httpClient, ctx, isRemote, targetId)
+                    XboxClient.pollSessionProvisioned(httpClient, sess)
+                    sess
+                }.onSuccess { sess ->
+                    _uiState.update {
+                        it.copy(
+                            activeXboxSession = sess,
+                            streamStatus = "Xbox provisioned — connecting WebRTC..."
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update { it.copy(streamStatus = "Xbox stream error: ${err.message}") }
+                }
+            }
         }
     }
 
@@ -409,7 +507,9 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update {
             it.copy(
                 activeStreamItem = null,
+                activeEffectiveQuality = it.quality,
                 activeGfnSession = null,
+                activeXboxSession = null,
                 streamStatus = null,
                 isSelfTestActive = true
             )
@@ -430,6 +530,7 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 activeStreamItem = null,
                 activeGfnSession = null,
+                activeXboxSession = null,
                 streamStatus = null,
                 isSelfTestActive = false
             )

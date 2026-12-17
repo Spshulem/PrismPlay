@@ -168,10 +168,86 @@
           inputCh.send(arr);
         };
 
+        let xboxInputCh = null;
+        window.PrismStartXboxStream = async function (configJson) {
+          const cfg = JSON.parse(configJson);
+          video.style.objectFit = cfg.objectFit || 'contain';
+          notifyStatus('Negotiating Xbox WebRTC SDP...');
+          pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+          pc.addTransceiver('video', { direction: 'recvonly' });
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+          pc.createDataChannel('control');
+          xboxInputCh = pc.createDataChannel('input');
+          pc.createDataChannel('message');
+
+          pc.ontrack = function (ev) {
+            video.srcObject = ev.streams[0] || new MediaStream([ev.track]);
+            video.play().catch(function () {});
+            if (window.PrismAndroidBridge && window.PrismAndroidBridge.onVideoStarted) {
+              window.PrismAndroidBridge.onVideoStarted();
+            }
+          };
+
+          const localCandidates = [];
+          pc.onicecandidate = function (ev) {
+            if (ev.candidate && ev.candidate.candidate) {
+              localCandidates.push({
+                candidate: ev.candidate.candidate,
+                sdpMid: ev.candidate.sdpMid || '0',
+                sdpMLineIndex: ev.candidate.sdpMLineIndex || 0
+              });
+            }
+          };
+
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          const answerSdp = window.PrismAndroidBridge.xboxExchangeSdp(offer.sdp);
+          await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+
+          const remoteIceRaw = window.PrismAndroidBridge.xboxExchangeIce(JSON.stringify(localCandidates));
+          try {
+            const remoteCandidates = JSON.parse(remoteIceRaw || '[]');
+            remoteCandidates.forEach(function (c) {
+              if (c && c.candidate) {
+                pc.addIceCandidate({
+                  candidate: c.candidate,
+                  sdpMid: c.sdpMid || '0',
+                  sdpMLineIndex: c.sdpMLineIndex || 0
+                }).catch(function () {});
+              }
+            });
+          } catch {}
+
+          notifyStatus('Streaming Xbox');
+          statsTimer = setInterval(async function () {
+            if (!pc) return;
+            const rep = await pc.getStats();
+            rep.forEach(function (st) {
+              if (st.type === 'inbound-rtp' && st.kind === 'video') {
+                if (window.PrismAndroidBridge && window.PrismAndroidBridge.onStats) {
+                  window.PrismAndroidBridge.onStats(
+                    Math.round(st.framesPerSecond || 0),
+                    st.frameWidth || 0,
+                    st.frameHeight || 0
+                  );
+                }
+              }
+            });
+          }, 1000);
+        };
+
+        window.PrismSendXboxGamepad = function (buttons, lt, rt, lx, ly, rx, ry) {
+          if (!xboxInputCh || xboxInputCh.readyState !== 'open') return;
+          try {
+            xboxInputCh.send(JSON.stringify({ buttons, lt, rt, lx, ly, rx, ry, ts: Date.now() }));
+          } catch {}
+        };
+
         window.PrismStopStream = function () {
           if (hbTimer) clearInterval(hbTimer);
           if (statsTimer) clearInterval(statsTimer);
           if (inputCh) inputCh.close();
+          if (xboxInputCh) xboxInputCh.close();
           if (ws) ws.close();
           if (pc) pc.close();
         };

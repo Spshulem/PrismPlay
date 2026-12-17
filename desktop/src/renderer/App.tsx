@@ -10,6 +10,7 @@ import {
 import { useGamepadNav } from './hooks/useGamepadNav';
 import type {
   CatalogItem,
+  GameProfileOverride,
   ManualHostEntry,
   PersistedAppState,
   PlatformInfo,
@@ -17,7 +18,11 @@ import type {
   ProviderId,
   StreamQualityConfig
 } from './types';
-import { defaultQualityForPlatform, mergeRemoteRecents } from './utils/stateSync';
+import {
+  applyGameProfile,
+  defaultQualityForPlatform,
+  mergeRemoteRecents
+} from './utils/stateSync';
 import { AboutView } from './views/AboutView';
 import { FeedbackModal } from './views/FeedbackModal';
 import { HomeHubView } from './views/HomeHubView';
@@ -38,7 +43,8 @@ export const App: React.FC = () => {
     quality: defaultQualityForPlatform(false, 1920, 1080),
     favorites: [],
     recents: [],
-    hosts: []
+    hosts: [],
+    gameProfiles: {}
   });
   const [gfnSignedIn, setGfnSignedIn] = useState(false);
   const [xboxSignedIn, setXboxSignedIn] = useState(false);
@@ -222,6 +228,64 @@ export const App: React.FC = () => {
     setState((prev) => ({ ...prev, quality: next }));
     void window.prism?.rpc('save_quality', next as unknown as Record<string, unknown>);
   };
+
+  const saveGameProfile = async (key: string, profile: GameProfileOverride) => {
+    const res = await window.prism?.rpc<{ gameProfiles: Record<string, GameProfileOverride> }>(
+      'save_game_profile',
+      { key, profile: profile as unknown as Record<string, unknown> }
+    );
+    setState((prev) => ({
+      ...prev,
+      gameProfiles: res?.gameProfiles ?? { ...(prev.gameProfiles ?? {}), [key]: profile }
+    }));
+  };
+
+  const deleteGameProfile = async (key: string) => {
+    const res = await window.prism?.rpc<{ gameProfiles: Record<string, GameProfileOverride> }>(
+      'delete_game_profile',
+      { key }
+    );
+    setState((prev) => {
+      const next = { ...(prev.gameProfiles ?? {}) };
+      delete next[key];
+      return { ...prev, gameProfiles: res?.gameProfiles ?? next };
+    });
+  };
+
+  const exportSyncBundle = async (): Promise<string> => {
+    if (!window.prism) {
+      return JSON.stringify(
+        {
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          quality: state.quality,
+          favorites: state.favorites,
+          hosts: state.hosts,
+          gameProfiles: state.gameProfiles ?? {}
+        },
+        null,
+        2
+      );
+    }
+    const res = await window.prism.rpc<{ bundleJson: string }>('export_sync_bundle');
+    return res.bundleJson;
+  };
+
+  const importSyncBundle = async (bundleJson: string): Promise<void> => {
+    if (!window.prism) return;
+    const res = await window.prism.rpc<{ mergedCount: number; state: PersistedAppState }>(
+      'import_sync_bundle',
+      { bundleJson }
+    );
+    setState(res.state);
+    setNotice(`Imported backup bundle (${res.mergedCount} new favorite/host entries merged).`);
+  };
+
+  const activeEffectiveQuality = useMemo(() => {
+    if (!activeStreamItem) return state.quality;
+    const key = `${activeStreamItem.providerId}:${activeStreamItem.id}`;
+    return applyGameProfile(state.quality, state.gameProfiles?.[key]);
+  }, [activeStreamItem, state.quality, state.gameProfiles]);
 
   const toggleFavorite = (item: CatalogItem) => {
     setState((prev) => {
@@ -481,7 +545,13 @@ export const App: React.FC = () => {
           )}
 
           {section.kind === 'settings' && (
-            <SettingsView quality={state.quality} platform={platform} onChange={updateQuality} />
+            <SettingsView
+              quality={state.quality}
+              platform={platform}
+              onChange={updateQuality}
+              onExportSyncBundle={exportSyncBundle}
+              onImportSyncBundle={importSyncBundle}
+            />
           )}
 
           {section.kind === 'about' && <AboutView />}
@@ -574,6 +644,13 @@ export const App: React.FC = () => {
                   setNotice('Synced portal login into Native GeForce NOW library.');
                 }
               }}
+              gameProfiles={state.gameProfiles}
+              onSaveGameProfile={(key, profile) => {
+                void saveGameProfile(key, profile);
+              }}
+              onDeleteGameProfile={(key) => {
+                void deleteGameProfile(key);
+              }}
             />
           )}
         </div>
@@ -583,7 +660,8 @@ export const App: React.FC = () => {
         <StreamSessionView
           item={activeStreamItem}
           selfTestMode={selfTestActive}
-          quality={state.quality}
+          quality={activeEffectiveQuality}
+          hosts={state.hosts}
           gamepad={gamepad}
           onCycleScaling={() => {
             const order: StreamQualityConfig['scalingMode'][] = ['fit', 'fill', 'stretch'];

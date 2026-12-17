@@ -57,12 +57,17 @@ fun PrismPlayRoot(viewModel: PrismPlayViewModel) {
         StreamSessionScreen(
             item = state.activeStreamItem,
             selfTestMode = state.isSelfTestActive,
-            quality = state.quality,
+            quality = state.activeEffectiveQuality,
             inputHub = viewModel.inputHub,
             gfnSession = state.activeGfnSession,
+            xboxSession = state.activeXboxSession,
             streamStatus = state.streamStatus,
             showVirtualGamepad = state.showVirtualGamepad,
+            showTelemetryHud = state.showTelemetryHud,
             onToggleVirtualGamepad = { viewModel.toggleVirtualGamepad() },
+            onToggleTelemetryHud = { viewModel.toggleTelemetryHud() },
+            onXboxExchangeSdp = { offerSdp -> viewModel.xboxExchangeSdpBlocking(offerSdp) },
+            onXboxExchangeIce = { candidatesJson -> viewModel.xboxExchangeIceBlocking(candidatesJson) },
             onClose = { viewModel.closeStream() }
         )
         return
@@ -143,6 +148,8 @@ fun PrismPlayRoot(viewModel: PrismPlayViewModel) {
                         state.selectedRoute == "settings" -> SettingsScreen(
                             state = state,
                             onQualityChange = { viewModel.updateQuality(it) },
+                            onExportSyncBundle = { viewModel.exportSyncBundleJson() },
+                            onImportSyncBundle = { raw -> viewModel.importSyncBundleJson(raw) },
                             onSubmitFeedback = { cat, msg, name, email, svc, cb ->
                                 viewModel.submitFeedback(cat, msg, name, email, svc, cb)
                             }
@@ -168,7 +175,9 @@ fun PrismPlayRoot(viewModel: PrismPlayViewModel) {
                                 viewModel.addHost(selectedProvider.id, name, addr, port, mac)
                             },
                             onWakeHost = { mac -> viewModel.wakeHost(mac) },
-                            onAdoptGfnToken = { jwt -> viewModel.adoptGfnPortalToken(jwt) }
+                            onAdoptGfnToken = { jwt -> viewModel.adoptGfnPortalToken(jwt) },
+                            onSaveGameProfile = { key, profile -> viewModel.saveGameProfile(key, profile) },
+                            onDeleteGameProfile = { key -> viewModel.deleteGameProfile(key) }
                         )
                     }
                 }

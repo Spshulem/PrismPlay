@@ -8,9 +8,16 @@ import {
   Power,
   RefreshCw,
   Search,
+  Sliders,
   Star
 } from 'lucide-react';
-import type { CatalogItem, ManualHostEntry, ProviderDescriptor } from '../types';
+import type {
+  CatalogItem,
+  GameProfileOverride,
+  ManualHostEntry,
+  ProviderDescriptor,
+  StreamResolution
+} from '../types';
 import { splitGfnCatalog } from '../utils/stateSync';
 
 interface Props {
@@ -32,6 +39,9 @@ interface Props {
   onWakeHost: (mac: string) => void;
   onDiscoverLan?: () => void;
   onAdoptGfnToken: (jwt: string) => void;
+  gameProfiles?: Record<string, GameProfileOverride>;
+  onSaveGameProfile?: (key: string, profile: GameProfileOverride) => void;
+  onDeleteGameProfile?: (key: string) => void;
 }
 
 export const ProviderDetailView: React.FC<Props> = ({
@@ -52,11 +62,19 @@ export const ProviderDetailView: React.FC<Props> = ({
   onAddHost,
   onWakeHost,
   onDiscoverLan,
-  onAdoptGfnToken
+  onAdoptGfnToken,
+  gameProfiles,
+  onSaveGameProfile,
+  onDeleteGameProfile
 }) => {
   const defaultMode = provider.supportsCatalog ? 'library' : 'portal';
   const [mode, setMode] = useState<'library' | 'portal' | 'favorites'>(defaultMode);
   const [showHostForm, setShowHostForm] = useState(false);
+  const [editingProfileItem, setEditingProfileItem] = useState<CatalogItem | null>(null);
+  const [profileRes, setProfileRes] = useState<string>('');
+  const [profileFps, setProfileFps] = useState<string>('');
+  const [profileBitrate, setProfileBitrate] = useState<string>('');
+  const [profileHdr, setProfileHdr] = useState<'inherit' | 'on' | 'off'>('inherit');
   const [hostName, setHostName] = useState('');
   const [hostAddr, setHostAddr] = useState('');
   const [hostPort, setHostPort] = useState('47989');
@@ -98,6 +116,34 @@ export const ProviderDetailView: React.FC<Props> = ({
                   {provider.shortTag}
                 </div>
               )}
+              <button
+                type="button"
+                className="btn"
+                data-focusable="true"
+                onClick={() => {
+                  const existing = gameProfiles?.[`${item.providerId}:${item.id}`];
+                  setProfileRes(existing?.resolution ?? '');
+                  setProfileFps(existing?.targetFps ? String(existing.targetFps) : '');
+                  setProfileBitrate(existing?.bitrateMbps ? String(existing.bitrateMbps) : '');
+                  setProfileHdr(
+                    existing?.preferHdr10 == null ? 'inherit' : existing.preferHdr10 ? 'on' : 'off'
+                  );
+                  setEditingProfileItem(item);
+                }}
+                style={{
+                  position: 'absolute',
+                  top: 6,
+                  left: 6,
+                  padding: '5px 7px',
+                  borderRadius: 999,
+                  background: gameProfiles?.[`${item.providerId}:${item.id}`]
+                    ? 'rgba(56,189,248,0.85)'
+                    : 'rgba(8,12,18,0.75)'
+                }}
+                title="Per-Game Stream Profile"
+              >
+                <Sliders size={14} color="#f8fafc" />
+              </button>
               <button
                 type="button"
                 className="btn"
@@ -452,6 +498,104 @@ export const ProviderDetailView: React.FC<Props> = ({
               background: '#000'
             }
           })}
+        </div>
+      )}
+      {editingProfileItem && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(2, 6, 23, 0.72)',
+            display: 'grid',
+            placeItems: 'center',
+            zIndex: 40,
+            padding: 20
+          }}
+        >
+          <div className="glass-card" style={{ width: '100%', maxWidth: 440, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ fontWeight: 700, fontSize: 16 }}>
+              Per-Game Profile: {editingProfileItem.title}
+            </div>
+            <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Resolution</span>
+              <select className="input-box" value={profileRes} onChange={(e) => setProfileRes(e.target.value)}>
+                <option value="">Use Global Default</option>
+                <option value="steamDeck800p">Steam Deck (1280×800)</option>
+                <option value="p1080">1080p</option>
+                <option value="p1440">1440p</option>
+                <option value="uhd4K">4K</option>
+                <option value="uhd5K">5K</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Frame Rate</span>
+              <select className="input-box" value={profileFps} onChange={(e) => setProfileFps(e.target.value)}>
+                <option value="">Use Global Default</option>
+                <option value="60">60 Hz</option>
+                <option value="90">90 Hz</option>
+                <option value="120">120 Hz</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Max Bitrate (Mbps)</span>
+              <input
+                className="input-box"
+                type="number"
+                min={5}
+                max={150}
+                placeholder="Global Default"
+                value={profileBitrate}
+                onChange={(e) => setProfileBitrate(e.target.value)}
+                style={{ width: 150 }}
+              />
+            </label>
+            <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>10-bit HDR10</span>
+              <select
+                className="input-box"
+                value={profileHdr}
+                onChange={(e) => setProfileHdr(e.target.value as 'inherit' | 'on' | 'off')}
+              >
+                <option value="inherit">Use Global Default</option>
+                <option value="on">Force On (HDR10)</option>
+                <option value="off">Force Off (SDR)</option>
+              </select>
+            </label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 6 }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  onDeleteGameProfile?.(`${editingProfileItem.providerId}:${editingProfileItem.id}`);
+                  setEditingProfileItem(null);
+                }}
+              >
+                Reset
+              </button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setEditingProfileItem(null)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    const key = `${editingProfileItem.providerId}:${editingProfileItem.id}`;
+                    const nextProfile: GameProfileOverride = {
+                      resolution: (profileRes || null) as StreamResolution | null,
+                      targetFps: profileFps ? Number(profileFps) : null,
+                      bitrateMbps: profileBitrate ? Number(profileBitrate) : null,
+                      preferHdr10: profileHdr === 'inherit' ? null : profileHdr === 'on'
+                    };
+                    onSaveGameProfile?.(key, nextProfile);
+                    setEditingProfileItem(null);
+                  }}
+                >
+                  Save Profile
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </>

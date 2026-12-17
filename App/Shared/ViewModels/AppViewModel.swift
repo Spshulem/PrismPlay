@@ -60,6 +60,7 @@ public final class AppViewModel {
         }
     }
     public private(set) var qualityOverridesByProvider: [ProviderID: StreamQualityConfig] = [:]
+    public private(set) var gameProfilesByKey: [String: GameProfileOverride] = [:]
 
     public private(set) var catalogsByProvider: [ProviderID: [CatalogItem]] = [:]
     public private(set) var favoriteItems: [CatalogItem] = []
@@ -93,6 +94,7 @@ public final class AppViewModel {
 
     private let qualityDefaultsKey = "prismplay.qualityConfig.v2"
     private let qualityOverridesKey = "prismplay.qualityOverrides.v1"
+    private let gameProfilesKey = "prismplay.gameProfiles.v1"
     private let externalDisplayKey = "prismplay.externalDisplay.v1"
     private let favoritesDefaultsKey = "prismplay.favorites.v1"
     private let recentsDefaultsKey = "prismplay.recents.v1"
@@ -193,6 +195,12 @@ public final class AppViewModel {
                 }
             }
             self.qualityOverridesByProvider = map
+        }
+
+        if let gpData = UserDefaults.standard.data(forKey: gameProfilesKey),
+           let gpDecoded = try? JSONDecoder().decode([String: GameProfileOverride].self, from: gpData)
+        {
+            self.gameProfilesByKey = gpDecoded
         }
 
         #if os(iOS)
@@ -707,8 +715,85 @@ public final class AppViewModel {
         }
     }
 
+    public static func gameProfileKey(for item: CatalogItem) -> String {
+        "\(item.providerID.rawValue):\(item.id)"
+    }
+
+    public func gameProfile(for item: CatalogItem) -> GameProfileOverride? {
+        gameProfilesByKey[Self.gameProfileKey(for: item)]
+    }
+
+    public func setGameProfile(_ profile: GameProfileOverride?, for item: CatalogItem) {
+        let key = Self.gameProfileKey(for: item)
+        if let profile {
+            gameProfilesByKey[key] = profile
+        } else {
+            gameProfilesByKey.removeValue(forKey: key)
+        }
+        if let encoded = try? JSONEncoder().encode(gameProfilesByKey) {
+            UserDefaults.standard.set(encoded, forKey: gameProfilesKey)
+        }
+    }
+
+    public func exportSyncBundleJSON() -> String {
+        let allHosts = registry.providers.compactMap { $0 as? any HostManagementCapability }
+            .flatMap(\.knownHosts)
+        let bundle = PrismSyncBundle(
+            version: 1,
+            exportedAt: ISO8601DateFormatter().string(from: Date()),
+            quality: qualityConfig,
+            favorites: favoriteItems,
+            hosts: allHosts,
+            gameProfiles: gameProfilesByKey
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(bundle),
+              let text = String(data: data, encoding: .utf8)
+        else { return "{}" }
+        return text
+    }
+
+    public func importSyncBundleJSON(_ raw: String) -> Result<Int, Error> {
+        do {
+            guard let data = raw.data(using: .utf8) else {
+                return .failure(NSError(domain: "PrismPlay", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid UTF-8 text"]))
+            }
+            let bundle = try JSONDecoder().decode(PrismSyncBundle.self, from: data)
+            var nextQuality = bundle.quality
+            nextQuality.displayNativeWidth = qualityConfig.displayNativeWidth
+            nextQuality.displayNativeHeight = qualityConfig.displayNativeHeight
+            nextQuality.displaySupportsHDR = qualityConfig.displaySupportsHDR
+            qualityConfig = nextQuality
+
+            var addedCount = 0
+            for fav in bundle.favorites where !isFavorite(fav) {
+                favoriteItems.append(fav)
+                addedCount += 1
+            }
+            if let encodedFavs = try? JSONEncoder().encode(favoriteItems) {
+                UserDefaults.standard.set(encodedFavs, forKey: favoritesDefaultsKey)
+            }
+            CloudSyncHelper.shared.pushFavorites(favoriteItems)
+
+            for (k, v) in bundle.gameProfiles {
+                gameProfilesByKey[k] = v
+            }
+            if let encodedProfiles = try? JSONEncoder().encode(gameProfilesByKey) {
+                UserDefaults.standard.set(encodedProfiles, forKey: gameProfilesKey)
+            }
+            return .success(addedCount)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     public var activeEffectiveQuality: StreamQualityConfig {
-        effectiveQuality(for: activeStreamProviderID)
+        let base = effectiveQuality(for: activeStreamProviderID)
+        if let item = activeStreamItem, let ov = gameProfilesByKey[Self.gameProfileKey(for: item)] {
+            return base.applying(ov)
+        }
+        return base
     }
 
     public func effectiveQuality(for providerID: ProviderID?) -> StreamQualityConfig {
@@ -778,6 +863,7 @@ public final class AppViewModel {
         recordRecent(item)
 
         let sessionQuality = effectiveQuality(for: providerID)
+            .applying(gameProfilesByKey[Self.gameProfileKey(for: item)])
 
         guard let renderer else {
             streamErrorMessage = "Metal rendering device unavailable on this platform."

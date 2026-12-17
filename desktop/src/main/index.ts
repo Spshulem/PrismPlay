@@ -175,6 +175,40 @@ function registerIpcHandlers(): void {
     await ses.clearStorageData();
     return true;
   });
+
+  ipcMain.handle('prism:checkForUpdates', async () => {
+    const currentVersion = app.getVersion();
+    const res = await fetch('https://api.github.com/repos/Spshulem/PrismPlay/releases/latest', {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `PrismPlay-Desktop/${currentVersion}`
+      }
+    });
+    if (!res.ok) {
+      throw new Error(`Update check failed (HTTP ${res.status})`);
+    }
+    const payload = (await res.json()) as {
+      tag_name?: string;
+      html_url?: string;
+      published_at?: string;
+    };
+    const latestVersion = (payload.tag_name ?? currentVersion).replace(/^v/i, '');
+    const toNums = (v: string) => v.split('.').map((n) => parseInt(n, 10) || 0);
+    const cur = toNums(currentVersion);
+    const lat = toNums(latestVersion);
+    const hasUpdate =
+      lat[0] > (cur[0] ?? 0) ||
+      (lat[0] === (cur[0] ?? 0) && lat[1] > (cur[1] ?? 0)) ||
+      (lat[0] === (cur[0] ?? 0) && lat[1] === (cur[1] ?? 0) && lat[2] > (cur[2] ?? 0));
+    return {
+      currentVersion,
+      latestVersion,
+      hasUpdate,
+      releaseUrl:
+        payload.html_url ?? 'https://github.com/Spshulem/PrismPlay/releases/latest',
+      publishedAt: payload.published_at ?? null
+    };
+  });
 }
 
 app.whenReady().then(() => {

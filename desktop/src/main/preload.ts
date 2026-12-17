@@ -9,6 +9,14 @@ export interface PlatformInfo {
   scaleFactor: number;
 }
 
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  publishedAt?: string | null;
+}
+
 contextBridge.exposeInMainWorld('prism', {
   rpc: <T = unknown>(method: string, params?: Record<string, unknown> | unknown[]): Promise<T> =>
     ipcRenderer.invoke('prism:rpc', method, params),
@@ -18,5 +26,7 @@ contextBridge.exposeInMainWorld('prism', {
     ipcRenderer.invoke('prism:setFullscreen', enabled),
   setWakeLock: (active: boolean): Promise<boolean> => ipcRenderer.invoke('prism:setWakeLock', active),
   clearPartition: (partition: string): Promise<boolean> =>
-    ipcRenderer.invoke('prism:clearPartition', partition)
+    ipcRenderer.invoke('prism:clearPartition', partition),
+  checkForUpdates: (): Promise<UpdateCheckResult> =>
+    ipcRenderer.invoke('prism:checkForUpdates')
 });

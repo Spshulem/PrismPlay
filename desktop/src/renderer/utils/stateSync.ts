@@ -1,6 +1,28 @@
-import type { CatalogItem, ProviderId, StreamQualityConfig } from '../types';
+import type {
+  CatalogItem,
+  GameProfileOverride,
+  ProviderId,
+  StreamQualityConfig
+} from '../types';
 
 export const MAX_RECENT_ITEMS = 12;
+
+export function applyGameProfile(
+  base: StreamQualityConfig,
+  override?: GameProfileOverride | null
+): StreamQualityConfig {
+  if (!override) return base;
+  return {
+    ...base,
+    resolution: override.resolution ?? base.resolution,
+    targetFps: override.targetFps ?? base.targetFps,
+    bitrateMbps:
+      override.bitrateMbps != null
+        ? Math.max(5, Math.min(150, override.bitrateMbps))
+        : base.bitrateMbps,
+    preferHdr10: override.preferHdr10 ?? base.preferHdr10
+  };
+}
 
 export function recommendedDimensionsForDisplay(
   width: number,

@@ -3,6 +3,7 @@ package com.spencershulem.prismplay.providers
 import com.spencershulem.prismplay.core.CatalogItem
 import com.spencershulem.prismplay.core.ProviderId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -48,6 +49,12 @@ data class XboxStreamingContext(
     val token: String,
     val baseUrl: String,
     val offering: XboxOffering
+)
+
+data class XboxActiveSession(
+    val sessionUrl: String,
+    val context: XboxStreamingContext,
+    val isRemote: Boolean
 )
 
 @Serializable
@@ -283,4 +290,203 @@ object XboxClient {
             }.orEmpty()
         }
     }
+
+    fun sessionPlayPath(isRemote: Boolean): String =
+        if (isRemote) "/v5/sessions/home/play" else "/v5/sessions/cloud/play"
+
+    suspend fun startSession(
+        client: OkHttpClient,
+        ctx: XboxStreamingContext,
+        isRemote: Boolean,
+        targetId: String
+    ): XboxActiveSession = withContext(Dispatchers.IO) {
+        val body = JsonObject(
+            mapOf(
+                "clientSessionId" to JsonPrimitive(""),
+                "titleId" to JsonPrimitive(if (isRemote) "" else targetId),
+                "systemUpdateGroup" to JsonPrimitive(""),
+                "settings" to JsonObject(
+                    mapOf(
+                        "nanoVersion" to JsonPrimitive("V3;WebrtcTransport.dll"),
+                        "enableTextToSpeech" to JsonPrimitive(false),
+                        "highContrast" to JsonPrimitive(0),
+                        "locale" to JsonPrimitive("en-US"),
+                        "useIceConnection" to JsonPrimitive(false),
+                        "timezoneOffsetMinutes" to JsonPrimitive(0),
+                        "sdkType" to JsonPrimitive("web"),
+                        "osName" to JsonPrimitive("android"),
+                        "enableOptionalDataCollection" to JsonPrimitive(false)
+                    )
+                ),
+                "serverId" to JsonPrimitive(if (isRemote) targetId else ""),
+                "fallbackRegionNames" to JsonArray(emptyList())
+            )
+        )
+        val url = "${ctx.baseUrl}${sessionPlayPath(isRemote)}"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${ctx.token}")
+            .header("X-Gssv-Client", "XboxComBrowser")
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) error("Xbox start session failed (HTTP ${resp.code}): ${raw.take(120)}")
+            val path = json.parseToJsonElement(raw).jsonObject["sessionPath"]?.jsonPrimitive?.content
+                ?: error("Missing Xbox sessionPath")
+            val sessionUrl = if (path.startsWith("http")) path else "${ctx.baseUrl}/${path.trimStart('/')}"
+            XboxActiveSession(sessionUrl = sessionUrl.trimEnd('/'), context = ctx, isRemote = isRemote)
+        }
+    }
+
+    suspend fun pollSessionProvisioned(
+        client: OkHttpClient,
+        session: XboxActiveSession
+    ) = withContext(Dispatchers.IO) {
+        val stateUrl = "${session.sessionUrl}/state"
+        repeat(90) {
+            val req = Request.Builder()
+                .url(stateUrl)
+                .header("Authorization", "Bearer ${session.context.token}")
+                .header("X-Gssv-Client", "XboxComBrowser")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                when (obj?.get("state")?.jsonPrimitive?.content) {
+                    "Provisioned" -> return@withContext
+                    "Failed" -> {
+                        val msg = obj["errorDetails"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+                            ?: "Xbox session provisioning failed"
+                        error(msg)
+                    }
+                }
+            }
+            delay(1000L)
+        }
+        error("Timed out waiting for Xbox provisioning")
+    }
+
+    fun exchangeSdpBlocking(
+        client: OkHttpClient,
+        ctx: XboxStreamingContext,
+        sessionUrl: String,
+        offerSdp: String
+    ): String {
+        val sdpUrl = "${sessionUrl.trimEnd('/')}/sdp"
+        val offerBody = JsonObject(
+            mapOf(
+                "messageType" to JsonPrimitive("offer"),
+                "sdp" to JsonPrimitive(offerSdp),
+                "configuration" to JsonObject(
+                    mapOf(
+                        "chatConfiguration" to JsonObject(
+                            mapOf(
+                                "bytesPerSample" to JsonPrimitive(2),
+                                "expectedClipDurationMs" to JsonPrimitive(20),
+                                "format" to JsonObject(
+                                    mapOf(
+                                        "codec" to JsonPrimitive("opus"),
+                                        "container" to JsonPrimitive("webm")
+                                    )
+                                ),
+                                "numChannels" to JsonPrimitive(1),
+                                "sampleFrequencyHz" to JsonPrimitive(24000)
+                            )
+                        ),
+                        "chat" to JsonObject(mapOf("minVersion" to JsonPrimitive(1), "maxVersion" to JsonPrimitive(1))),
+                        "control" to JsonObject(mapOf("minVersion" to JsonPrimitive(1), "maxVersion" to JsonPrimitive(3))),
+                        "input" to JsonObject(mapOf("minVersion" to JsonPrimitive(1), "maxVersion" to JsonPrimitive(8))),
+                        "message" to JsonObject(mapOf("minVersion" to JsonPrimitive(1), "maxVersion" to JsonPrimitive(1)))
+                    )
+                )
+            )
+        )
+        val postReq = Request.Builder()
+            .url(sdpUrl)
+            .header("Authorization", "Bearer ${ctx.token}")
+            .header("X-Gssv-Client", "XboxComBrowser")
+            .post(offerBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        client.newCall(postReq).execute().close()
+
+        repeat(30) {
+            val getReq = Request.Builder()
+                .url(sdpUrl)
+                .header("Authorization", "Bearer ${ctx.token}")
+                .header("X-Gssv-Client", "XboxComBrowser")
+                .build()
+            client.newCall(getReq).execute().use { resp ->
+                if (resp.code != 204) {
+                    val raw = resp.body?.string().orEmpty()
+                    val ex = runCatching {
+                        json.parseToJsonElement(raw).jsonObject["exchangeResponse"]?.jsonPrimitive?.content
+                    }.getOrNull()
+                    val sdp = ex?.let {
+                        runCatching { json.parseToJsonElement(it).jsonObject["sdp"]?.jsonPrimitive?.content }.getOrNull()
+                    }
+                    if (!sdp.isNullOrBlank()) return sdp
+                }
+            }
+            Thread.sleep(500L)
+        }
+        error("Timed out waiting for Xbox SDP answer")
+    }
+
+    suspend fun exchangeSdp(
+        client: OkHttpClient,
+        ctx: XboxStreamingContext,
+        sessionUrl: String,
+        offerSdp: String
+    ): String = withContext(Dispatchers.IO) { exchangeSdpBlocking(client, ctx, sessionUrl, offerSdp) }
+
+    fun exchangeIceBlocking(
+        client: OkHttpClient,
+        ctx: XboxStreamingContext,
+        sessionUrl: String,
+        candidatesJson: String
+    ): String {
+        val iceUrl = "${sessionUrl.trimEnd('/')}/ice"
+        val candidateElem = runCatching { json.parseToJsonElement(candidatesJson) }
+            .getOrDefault(JsonArray(emptyList()))
+        val body = JsonObject(
+            mapOf(
+                "messageType" to JsonPrimitive("iceCandidate"),
+                "candidate" to candidateElem
+            )
+        )
+        val postReq = Request.Builder()
+            .url(iceUrl)
+            .header("Authorization", "Bearer ${ctx.token}")
+            .header("X-Gssv-Client", "XboxComBrowser")
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        client.newCall(postReq).execute().close()
+
+        repeat(20) {
+            val getReq = Request.Builder()
+                .url(iceUrl)
+                .header("Authorization", "Bearer ${ctx.token}")
+                .header("X-Gssv-Client", "XboxComBrowser")
+                .build()
+            client.newCall(getReq).execute().use { resp ->
+                if (resp.code != 204) {
+                    val raw = resp.body?.string().orEmpty()
+                    val ex = runCatching {
+                        json.parseToJsonElement(raw).jsonObject["exchangeResponse"]?.jsonPrimitive?.content
+                    }.getOrNull()
+                    if (!ex.isNullOrBlank()) return ex
+                }
+            }
+            Thread.sleep(400L)
+        }
+        return "[]"
+    }
+
+    suspend fun exchangeIce(
+        client: OkHttpClient,
+        ctx: XboxStreamingContext,
+        sessionUrl: String,
+        candidatesJson: String
+    ): String = withContext(Dispatchers.IO) { exchangeIceBlocking(client, ctx, sessionUrl, candidatesJson) }
 }

@@ -212,7 +212,37 @@ data class StreamQualityConfig(
         } else {
             resolution.width to resolution.height
         }
+
+    fun applying(profile: GameProfileOverride?): StreamQualityConfig {
+        if (profile == null) return this
+        return copy(
+            resolution = profile.resolution ?: resolution,
+            targetFps = profile.targetFps ?: targetFps,
+            bitrateMbps = (profile.bitrateMbps ?: bitrateMbps).coerceIn(5, 150),
+            preferHdr10 = profile.preferHdr10 ?: preferHdr10
+        )
+    }
 }
+
+@Serializable
+data class GameProfileOverride(
+    val resolution: StreamResolution? = null,
+    val targetFps: Int? = null,
+    val bitrateMbps: Int? = null,
+    val preferHdr10: Boolean? = null,
+    val deadzone: Float? = null,
+    val gyroToMouse: Boolean? = null
+)
+
+@Serializable
+data class PrismSyncBundle(
+    val version: Int = 1,
+    val exportedAt: String = "",
+    val quality: StreamQualityConfig = StreamQualityConfig(),
+    val favorites: List<CatalogItem> = emptyList(),
+    val hosts: List<ManualHostEntry> = emptyList(),
+    val gameProfiles: Map<String, GameProfileOverride> = emptyMap()
+)
 
 @Serializable
 data class ManualHostEntry(

@@ -1,17 +1,20 @@
-import React from 'react';
-import { Monitor, Sliders } from 'lucide-react';
+import React, { useState } from 'react';
+import { Download, Monitor, RefreshCw, Share2, Sliders } from 'lucide-react';
 import type {
   PlatformInfo,
   StreamQualityConfig,
   StreamResolution,
   StreamScalingMode,
-  StreamVideoCodec
+  StreamVideoCodec,
+  UpdateCheckResult
 } from '../types';
 
 interface Props {
   quality: StreamQualityConfig;
   platform: PlatformInfo | null;
   onChange: (next: StreamQualityConfig) => void;
+  onExportSyncBundle: () => Promise<string>;
+  onImportSyncBundle: (bundleJson: string) => Promise<void>;
 }
 
 const RESOLUTIONS: { value: StreamResolution; label: string }[] = [
@@ -26,7 +29,19 @@ const RESOLUTIONS: { value: StreamResolution; label: string }[] = [
   { value: 'uw1440', label: 'Ultrawide 1440p (3440×1440)' }
 ];
 
-export const SettingsView: React.FC<Props> = ({ quality, platform, onChange }) => {
+export const SettingsView: React.FC<Props> = ({
+  quality,
+  platform,
+  onChange,
+  onExportSyncBundle,
+  onImportSyncBundle
+}) => {
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [syncJson, setSyncJson] = useState('');
+  const [syncStatus, setSyncStatus] = useState<string | null>(null);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 780 }}>
       <div className="glass-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -164,6 +179,110 @@ export const SettingsView: React.FC<Props> = ({ quality, platform, onChange }) =
             onChange={(e) => onChange({ ...quality, enableHaptics: e.target.checked })}
           />
         </label>
+      </div>
+
+      <div className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
+            <RefreshCw size={16} color="var(--accent)" />
+            App Updates
+          </div>
+          <button
+            type="button"
+            className="btn"
+            data-focusable="true"
+            disabled={checkingUpdate}
+            onClick={async () => {
+              setCheckingUpdate(true);
+              setUpdateError(null);
+              try {
+                const res = await window.prism?.checkForUpdates();
+                if (res) setUpdateInfo(res);
+              } catch (err) {
+                setUpdateError(err instanceof Error ? err.message : 'Update check failed');
+              } finally {
+                setCheckingUpdate(false);
+              }
+            }}
+          >
+            <RefreshCw size={14} />
+            {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+          </button>
+        </div>
+        {updateInfo && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: 13 }}>
+            <span>
+              {updateInfo.hasUpdate
+                ? `PrismPlay v${updateInfo.latestVersion} is available (installed: v${updateInfo.currentVersion}).`
+                : `You are running the latest version (v${updateInfo.currentVersion}).`}
+            </span>
+            {updateInfo.hasUpdate && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void window.prism?.openExternal(updateInfo.releaseUrl)}
+              >
+                <Download size={14} />
+                Download Release
+              </button>
+            )}
+          </div>
+        )}
+        {updateError && <div style={{ fontSize: 12.5, color: '#f87171' }}>{updateError}</div>}
+      </div>
+
+      <div className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
+          <Share2 size={16} color="var(--accent)" />
+          Cross-Device Sync (Backup &amp; Restore)
+        </div>
+        <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+          Export or import your Favorites, Manual Hosts, Stream Settings, and Per-Game Profiles across Linux, Steam Deck, Windows, Android, and Apple devices.
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn"
+            data-focusable="true"
+            onClick={async () => {
+              try {
+                const json = await onExportSyncBundle();
+                setSyncJson(json);
+                await navigator.clipboard?.writeText(json);
+                setSyncStatus('Exported profile bundle and copied to clipboard.');
+              } catch (err) {
+                setSyncStatus(err instanceof Error ? err.message : 'Export failed');
+              }
+            }}
+          >
+            Export &amp; Copy JSON
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-focusable="true"
+            disabled={!syncJson.trim()}
+            onClick={async () => {
+              try {
+                await onImportSyncBundle(syncJson);
+                setSyncStatus('Imported and merged profile bundle.');
+              } catch (err) {
+                setSyncStatus(err instanceof Error ? err.message : 'Invalid bundle JSON');
+              }
+            }}
+          >
+            Import Profile Bundle
+          </button>
+        </div>
+        <textarea
+          className="input-box"
+          rows={4}
+          placeholder="Paste a PrismPlay JSON sync bundle here to restore..."
+          value={syncJson}
+          onChange={(e) => setSyncJson(e.target.value)}
+          style={{ width: '100%', fontFamily: 'monospace', fontSize: 11.5 }}
+        />
+        {syncStatus && <div style={{ fontSize: 12.5, color: 'var(--accent)' }}>{syncStatus}</div>}
       </div>
     </div>
   );

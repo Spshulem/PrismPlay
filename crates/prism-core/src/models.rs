@@ -383,6 +383,90 @@ pub struct ManualHostEntry {
     pub is_paired: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GameProfileOverride {
+    pub resolution: Option<StreamResolution>,
+    pub target_fps: Option<u32>,
+    pub bitrate_mbps: Option<u32>,
+    pub prefer_hdr10: Option<bool>,
+    pub deadzone: Option<f32>,
+    pub gyro_to_mouse: Option<bool>,
+}
+
+impl StreamQualityConfig {
+    pub fn applying(&self, profile: &GameProfileOverride) -> Self {
+        let mut next = self.clone();
+        if let Some(res) = profile.resolution {
+            next.resolution = res;
+        }
+        if let Some(fps) = profile.target_fps {
+            next.target_fps = fps;
+        }
+        if let Some(bitrate) = profile.bitrate_mbps {
+            next.bitrate_mbps = bitrate.clamp(5, 150);
+        }
+        if let Some(hdr) = profile.prefer_hdr10 {
+            next.prefer_hdr10 = hdr;
+        }
+        next
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrismSyncBundle {
+    pub version: u32,
+    pub exported_at: String,
+    pub quality: StreamQualityConfig,
+    pub favorites: Vec<CatalogItem>,
+    pub hosts: Vec<ManualHostEntry>,
+    #[serde(default)]
+    pub game_profiles: BTreeMap<String, GameProfileOverride>,
+}
+
+impl PrismSyncBundle {
+    pub fn from_state(state: &PersistedAppState) -> Self {
+        Self {
+            version: 1,
+            exported_at: chrono::Utc::now().to_rfc3339(),
+            quality: state.quality.clone(),
+            favorites: state.favorites.clone(),
+            hosts: state.hosts.clone(),
+            game_profiles: state.game_profiles.clone(),
+        }
+    }
+
+    pub fn merge_into(&self, state: &mut PersistedAppState) -> usize {
+        state.quality = self.quality.clone();
+        let mut added = 0usize;
+        for fav in &self.favorites {
+            if !state
+                .favorites
+                .iter()
+                .any(|f| f.provider_id == fav.provider_id && f.id == fav.id)
+            {
+                state.favorites.push(fav.clone());
+                added += 1;
+            }
+        }
+        for host in &self.hosts {
+            if !state
+                .hosts
+                .iter()
+                .any(|h| h.provider_id == host.provider_id && h.address == host.address && h.port == host.port)
+            {
+                state.hosts.push(host.clone());
+                added += 1;
+            }
+        }
+        for (k, v) in &self.game_profiles {
+            state.game_profiles.insert(k.clone(), v.clone());
+        }
+        added
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedAppState {
@@ -390,6 +474,8 @@ pub struct PersistedAppState {
     pub favorites: Vec<CatalogItem>,
     pub recents: Vec<CatalogItem>,
     pub hosts: Vec<ManualHostEntry>,
+    #[serde(default)]
+    pub game_profiles: BTreeMap<String, GameProfileOverride>,
 }
 
 #[cfg(test)]
@@ -416,5 +502,52 @@ mod tests {
         };
         assert_eq!(cfg.clamped_bitrate_mbps(), 150);
         assert_eq!(cfg.effective_dimensions(), (1280, 800));
+
+        let ov = GameProfileOverride {
+            target_fps: Some(60),
+            bitrate_mbps: Some(50),
+            prefer_hdr10: Some(false),
+            ..Default::default()
+        };
+        let applied = cfg.applying(&ov);
+        assert_eq!(applied.target_fps, 60);
+        assert_eq!(applied.bitrate_mbps, 50);
+        assert!(!applied.prefer_hdr10);
+    }
+
+    #[test]
+    fn sync_bundle_merges_favorites_hosts_and_profiles() {
+        let mut target = PersistedAppState::default();
+        let mut profiles = BTreeMap::new();
+        profiles.insert(
+            "geforceNow:cyberpunk".into(),
+            GameProfileOverride {
+                target_fps: Some(90),
+                ..Default::default()
+            },
+        );
+        let bundle = PrismSyncBundle {
+            version: 1,
+            exported_at: "2026-12-16T20:00:00Z".into(),
+            quality: StreamQualityConfig::steam_deck_preset(),
+            favorites: vec![CatalogItem {
+                id: "cyberpunk".into(),
+                provider_id: ProviderId::GeforceNow,
+                title: "Cyberpunk 2077".into(),
+                subtitle: "Steam".into(),
+                artwork_url: None,
+                storefront: Some("STEAM".into()),
+                is_console_target: false,
+                supports_hdr: true,
+                supports_120hz: true,
+                metadata: BTreeMap::new(),
+            }],
+            hosts: vec![],
+            game_profiles: profiles,
+        };
+        let merged = bundle.merge_into(&mut target);
+        assert_eq!(merged, 1);
+        assert_eq!(target.quality.target_fps, 90);
+        assert!(target.game_profiles.contains_key("geforceNow:cyberpunk"));
     }
 }

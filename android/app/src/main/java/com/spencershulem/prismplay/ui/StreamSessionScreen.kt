@@ -61,6 +61,7 @@ import com.spencershulem.prismplay.core.StreamQualityConfig
 import com.spencershulem.prismplay.providers.GfnInputCodec
 import com.spencershulem.prismplay.providers.GfnSdpMunger
 import com.spencershulem.prismplay.providers.GfnSessionAllocation
+import com.spencershulem.prismplay.providers.XboxActiveSession
 import com.spencershulem.prismplay.streaming.GamepadButtonBits
 import com.spencershulem.prismplay.streaming.GamepadInputHub
 import kotlinx.coroutines.delay
@@ -78,9 +79,14 @@ fun StreamSessionScreen(
     quality: StreamQualityConfig,
     inputHub: GamepadInputHub,
     gfnSession: GfnSessionAllocation? = null,
+    xboxSession: XboxActiveSession? = null,
     streamStatus: String? = null,
     showVirtualGamepad: Boolean = false,
+    showTelemetryHud: Boolean = true,
     onToggleVirtualGamepad: () -> Unit = {},
+    onToggleTelemetryHud: () -> Unit = {},
+    onXboxExchangeSdp: (String) -> String = { error("Xbox SDP bridge unavailable") },
+    onXboxExchangeIce: (String) -> String = { "[]" },
     onClose: () -> Unit
 ) {
     val gamepad by inputHub.state.collectAsState()
@@ -88,11 +94,29 @@ fun StreamSessionScreen(
     var sweepX by remember { mutableFloatStateOf(0f) }
     var measuredFps by remember { mutableIntStateOf(0) }
     var liveStatsDims by remember { mutableStateOf("") }
-    var bridgeStatus by remember(gfnSession?.sessionId) { mutableStateOf<String?>(null) }
+    var bridgeStatus by remember(gfnSession?.sessionId, xboxSession?.sessionUrl) { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var showQuickMenu by remember { mutableStateOf(false) }
+    var lastChordMs by remember { mutableStateOf(0L) }
     val signalingUrl = gfnSession?.signalingUrl?.takeIf { !selfTestMode && it.isNotBlank() }
+    val hasWebRtcPlayer = !selfTestMode && (signalingUrl != null || xboxSession != null)
+    val sessionKey = gfnSession?.sessionId ?: xboxSession?.sessionUrl ?: ""
 
-    if (signalingUrl == null) {
+    val menuChordMask1 = GamepadButtonBits.LEFT_SHOULDER or GamepadButtonBits.RIGHT_SHOULDER or GamepadButtonBits.START
+    val menuChordMask2 = GamepadButtonBits.BACK or GamepadButtonBits.START
+    LaunchedEffect(gamepad.buttons) {
+        val hit = (gamepad.buttons and menuChordMask1) == menuChordMask1 ||
+            (gamepad.buttons and menuChordMask2) == menuChordMask2
+        if (hit) {
+            val now = System.currentTimeMillis()
+            if (now - lastChordMs > 600L) {
+                lastChordMs = now
+                showQuickMenu = !showQuickMenu
+            }
+        }
+    }
+
+    if (!hasWebRtcPlayer) {
         LaunchedEffect(Unit) {
             var frames = 0
             var windowStart = 0L
@@ -111,18 +135,26 @@ fun StreamSessionScreen(
             }
         }
     } else {
-        LaunchedEffect(gfnSession?.sessionId, webViewRef) {
+        LaunchedEffect(sessionKey, webViewRef) {
             val view = webViewRef ?: return@LaunchedEffect
             var seq = 1
             while (isActive) {
-                val encoded = GfnInputCodec.encodeGamepad(inputHub.state.value, sequence = seq++)
-                val b64 = Base64.encodeToString(encoded, Base64.NO_WRAP)
-                view.evaluateJavascript("window.PrismSendGamepadBytes && window.PrismSendGamepadBytes('$b64')", null)
+                val st = inputHub.state.value
+                if (xboxSession != null) {
+                    view.evaluateJavascript(
+                        "window.PrismSendXboxGamepad && window.PrismSendXboxGamepad(${st.buttons},${st.leftTrigger},${st.rightTrigger},${st.leftStickX},${st.leftStickY},${st.rightStickX},${st.rightStickY})",
+                        null
+                    )
+                } else {
+                    val encoded = GfnInputCodec.encodeGamepad(st, sequence = seq++)
+                    val b64 = Base64.encodeToString(encoded, Base64.NO_WRAP)
+                    view.evaluateJavascript("window.PrismSendGamepadBytes && window.PrismSendGamepadBytes('$b64')", null)
+                }
                 delay(16L)
             }
         }
 
-        DisposableEffect(gfnSession?.sessionId) {
+        DisposableEffect(sessionKey) {
             onDispose {
                 webViewRef?.evaluateJavascript("window.PrismStopStream && window.PrismStopStream()", null)
                 webViewRef?.destroy()
@@ -136,29 +168,33 @@ fun StreamSessionScreen(
             .fillMaxSize()
             .background(Color(0xFF020408))
     ) {
-        if (signalingUrl != null && gfnSession != null) {
+        if (hasWebRtcPlayer) {
             val mainHandler = remember { Handler(Looper.getMainLooper()) }
             val (w, h) = quality.effectiveDimensions()
-            val configJson = remember(gfnSession.sessionId, signalingUrl, w, h) {
-                val iceArr = JsonArray(
-                    gfnSession.iceServers.map { srv ->
-                        val fields = linkedMapOf<String, kotlinx.serialization.json.JsonElement>(
-                            "urls" to JsonArray(srv.urls.map(::JsonPrimitive))
-                        )
-                        srv.username?.let { fields["username"] = JsonPrimitive(it) }
-                        srv.credential?.let { fields["credential"] = JsonPrimitive(it) }
-                        JsonObject(fields)
-                    }
-                )
-                JsonObject(
-                    mapOf(
-                        "signalingUrl" to JsonPrimitive(signalingUrl),
-                        "sessionId" to JsonPrimitive(gfnSession.sessionId),
-                        "resolution" to JsonPrimitive("${w}x${h}"),
-                        "objectFit" to JsonPrimitive("contain"),
-                        "iceServers" to iceArr
+            val configJson = remember(sessionKey, signalingUrl, xboxSession?.sessionUrl, w, h) {
+                if (gfnSession != null && signalingUrl != null) {
+                    val iceArr = JsonArray(
+                        gfnSession.iceServers.map { srv ->
+                            val fields = linkedMapOf<String, kotlinx.serialization.json.JsonElement>(
+                                "urls" to JsonArray(srv.urls.map(::JsonPrimitive))
+                            )
+                            srv.username?.let { fields["username"] = JsonPrimitive(it) }
+                            srv.credential?.let { fields["credential"] = JsonPrimitive(it) }
+                            JsonObject(fields)
+                        }
                     )
-                ).toString()
+                    JsonObject(
+                        mapOf(
+                            "signalingUrl" to JsonPrimitive(signalingUrl),
+                            "sessionId" to JsonPrimitive(gfnSession.sessionId),
+                            "resolution" to JsonPrimitive("${w}x${h}"),
+                            "objectFit" to JsonPrimitive("contain"),
+                            "iceServers" to iceArr
+                        )
+                    ).toString()
+                } else {
+                    JsonObject(mapOf("objectFit" to JsonPrimitive("contain"))).toString()
+                }
             }
 
             AndroidView(
@@ -195,19 +231,32 @@ fun StreamSessionScreen(
                                 val normalized = GfnSdpMunger.normalizeRemoteOffer(sdp)
                                 return GfnSdpMunger.preferCodec(normalized, quality.videoCodec, quality.preferHdr10)
                             }
+
+                            @JavascriptInterface
+                            fun xboxExchangeSdp(offerSdp: String): String = onXboxExchangeSdp(offerSdp)
+
+                            @JavascriptInterface
+                            fun xboxExchangeIce(candidatesJson: String): String = onXboxExchangeIce(candidatesJson)
                         }
                         addJavascriptInterface(bridge, "PrismAndroidBridge")
 
-                        var startedSession = ""
+                        var startedKey = ""
                         webViewClient = object : WebViewClient() {
                             override fun onPageFinished(view: WebView, url: String?) {
-                                if (startedSession != gfnSession.sessionId) {
-                                    startedSession = gfnSession.sessionId
+                                if (startedKey != sessionKey) {
+                                    startedKey = sessionKey
                                     val quoted = JsonPrimitive(configJson).toString()
-                                    view.evaluateJavascript(
-                                        "window.PrismStartGfnStream && window.PrismStartGfnStream($quoted)",
-                                        null
-                                    )
+                                    if (xboxSession != null) {
+                                        view.evaluateJavascript(
+                                            "window.PrismStartXboxStream && window.PrismStartXboxStream($quoted)",
+                                            null
+                                        )
+                                    } else {
+                                        view.evaluateJavascript(
+                                            "window.PrismStartGfnStream && window.PrismStartGfnStream($quoted)",
+                                            null
+                                        )
+                                    }
                                 }
                             }
 
@@ -218,7 +267,7 @@ fun StreamSessionScreen(
                             ) {
                                 val host = runCatching { URL(error.url).host }.getOrNull().orEmpty()
                                 val rigAllowed = host.isNotEmpty() && (
-                                    host == gfnSession.serverIp ||
+                                    host == (gfnSession?.serverIp ?: "") ||
                                         host.endsWith(".nvidiagrid.net") ||
                                         host.endsWith(".geforcenow.com")
                                     )
@@ -271,37 +320,44 @@ fun StreamSessionScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                color = Color(0xCC0F172A),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    val statusSuffix = bridgeStatus ?: streamStatus
-                    Text(
-                        if (selfTestMode) "5K / 120Hz Video Lab · $measuredFps FPS"
-                        else "${item?.title ?: "Stream"} · $measuredFps FPS" +
-                            (if (liveStatsDims.isNotEmpty()) " ($liveStatsDims)" else ""),
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Text(
-                        listOfNotNull(
-                            "${quality.resolution.label} · ${quality.videoCodec.name} · ${quality.clampedBitrateMbps()} Mbps",
-                            statusSuffix
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF94A3B8)
-                    )
+            if (showTelemetryHud) {
+                Surface(
+                    color = Color(0xCC0F172A),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        val statusSuffix = bridgeStatus ?: streamStatus
+                        Text(
+                            if (selfTestMode) "5K / 120Hz Video Lab · $measuredFps FPS"
+                            else "${item?.title ?: "Stream"} · $measuredFps FPS" +
+                                (if (liveStatsDims.isNotEmpty()) " ($liveStatsDims)" else ""),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            listOfNotNull(
+                                "${quality.resolution.label} · ${quality.videoCodec.name} · ${quality.clampedBitrateMbps()} Mbps",
+                                statusSuffix
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
                 }
+            } else {
+                Box {}
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { showQuickMenu = !showQuickMenu }) {
+                    Text("Menu", color = Color.White)
+                }
                 OutlinedButton(onClick = onToggleVirtualGamepad) {
                     Text(if (showVirtualGamepad) "Hide Pad" else "Pad", color = Color.White)
                 }
                 Button(onClick = { inputHub.pulseRumble() }) {
                     Icon(Icons.Default.Gamepad, contentDescription = null)
-                    Text(" ${controllerName.take(14)}")
+                    Text(" ${controllerName.take(12)}")
                 }
                 Button(
                     onClick = onClose,
@@ -309,6 +365,50 @@ fun StreamSessionScreen(
                 ) {
                     Icon(Icons.Default.Close, contentDescription = null)
                     Text(" Disconnect")
+                }
+            }
+        }
+
+        if (showQuickMenu) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xAA020617)),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = Color(0xEE0F172A),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("PrismPlay Quick Menu", fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            "Chord Guide: Press L1 + R1 + Start (or Back + Start) anytime to toggle this menu.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF94A3B8)
+                        )
+                        OutlinedButton(
+                            onClick = { onToggleTelemetryHud() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (showTelemetryHud) "Hide Stats HUD" else "Show Stats HUD", color = Color.White) }
+                        OutlinedButton(
+                            onClick = { onToggleVirtualGamepad() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (showVirtualGamepad) "Hide Virtual Gamepad" else "Show Virtual Gamepad", color = Color.White) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(onClick = { showQuickMenu = false }) {
+                                Text("Resume", color = Color.White)
+                            }
+                            Button(
+                                onClick = onClose,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                            ) { Text("Disconnect") }
+                        }
+                    }
                 }
             }
         }

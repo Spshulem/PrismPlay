@@ -3,8 +3,10 @@ package com.spencershulem.prismplay
 import com.spencershulem.prismplay.core.FeedbackCategory
 import com.spencershulem.prismplay.core.FeedbackClient
 import com.spencershulem.prismplay.core.FeedbackSubmission
+import com.spencershulem.prismplay.core.GameProfileOverride
 import com.spencershulem.prismplay.core.GamepadInputState
 import com.spencershulem.prismplay.core.LocalStore
+import com.spencershulem.prismplay.core.PrismSyncBundle
 import com.spencershulem.prismplay.core.ProviderId
 import com.spencershulem.prismplay.core.StreamQualityConfig
 import com.spencershulem.prismplay.core.StreamResolution
@@ -13,6 +15,9 @@ import com.spencershulem.prismplay.core.WolAndDiscovery
 import com.spencershulem.prismplay.providers.GfnClient
 import com.spencershulem.prismplay.providers.GfnInputCodec
 import com.spencershulem.prismplay.providers.GfnSdpMunger
+import com.spencershulem.prismplay.providers.XboxClient
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -223,5 +228,32 @@ class PrismPlayCoreTests {
         assertEquals(2, apps.size)
         assertEquals("Elden Ring", apps[1].title)
         assertEquals(ProviderId.MOONLIGHT, apps[1].providerId)
+    }
+
+    @Test
+    fun gameProfileSyncBundleAndXboxSessionPathsWorkCleanly() {
+        val base = StreamQualityConfig(targetFps = 120, bitrateMbps = 75, preferHdr10 = true)
+        val updated = base.applying(
+            GameProfileOverride(resolution = StreamResolution.P1440, targetFps = 90, bitrateMbps = 220, preferHdr10 = false)
+        )
+        assertEquals(StreamResolution.P1440, updated.resolution)
+        assertEquals(90, updated.targetFps)
+        assertEquals(150, updated.bitrateMbps)
+        assertFalse(updated.preferHdr10)
+
+        val bundle = PrismSyncBundle(
+            version = 1,
+            exportedAt = "2026-12-16T20:00:00Z",
+            quality = updated,
+            gameProfiles = mapOf("geforceNow:123" to GameProfileOverride(targetFps = 60))
+        )
+        val codec = Json { ignoreUnknownKeys = true }
+        val encoded = codec.encodeToString(bundle)
+        val decoded = codec.decodeFromString<PrismSyncBundle>(encoded)
+        assertEquals(1, decoded.version)
+        assertEquals(60, decoded.gameProfiles["geforceNow:123"]?.targetFps)
+
+        assertEquals("/v5/sessions/cloud/play", XboxClient.sessionPlayPath(isRemote = false))
+        assertEquals("/v5/sessions/home/play", XboxClient.sessionPlayPath(isRemote = true))
     }
 }

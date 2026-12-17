@@ -39,6 +39,7 @@ public struct ProviderDetailView: View {
         return .grid
     }()
     @State private var hoveredItemID: String?
+    @State private var editingProfileItem: CatalogItem?
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -243,6 +244,9 @@ public struct ProviderDetailView: View {
                     .help("Refresh Catalog (⌘R)")
                     #endif
                 }
+            }
+            .sheet(item: $editingProfileItem) { item in
+                GameProfileEditorSheet(item: item, model: model)
             }
         }
     }
@@ -662,17 +666,33 @@ public struct ProviderDetailView: View {
                 }
                 #endif
 
-                Button {
-                    model.toggleFavorite(item)
-                } label: {
-                    Image(systemName: starred ? "star.fill" : "star")
-                        .foregroundStyle(starred ? .yellow : .white)
-                        .padding(7)
-                        .background(.black.opacity(0.55), in: Circle())
+                HStack {
+                    Button {
+                        editingProfileItem = item
+                    } label: {
+                        let hasOv = model.gameProfile(for: item) != nil
+                        Image(systemName: "slider.horizontal.3")
+                            .foregroundStyle(hasOv ? Color.accentColor : .white)
+                            .padding(7)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Per-Game Stream Profile")
+
+                    Spacer()
+
+                    Button {
+                        model.toggleFavorite(item)
+                    } label: {
+                        Image(systemName: starred ? "star.fill" : "star")
+                            .foregroundStyle(starred ? .yellow : .white)
+                            .padding(7)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(starred ? "Remove from Favorites" : "Save to Favorites")
                 }
-                .buttonStyle(.plain)
                 .padding(6)
-                .help(starred ? "Remove from Favorites" : "Save to Favorites")
             }
 
             Text(item.title)
@@ -823,6 +843,82 @@ public struct ProviderDetailView: View {
         } label: {
             Label("Copy Title", systemImage: "doc.on.doc")
         }
+
+        Button {
+            editingProfileItem = item
+        } label: {
+            Label("Per-Game Profile…", systemImage: "slider.horizontal.3")
+        }
     }
     #endif
+}
+
+private struct GameProfileEditorSheet: View {
+    let item: CatalogItem
+    @Bindable var model: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var resolution: StreamResolution?
+    @State private var frameRate: StreamFrameRate?
+    @State private var preferHDR: Bool?
+
+    init(item: CatalogItem, model: AppViewModel) {
+        self.item = item
+        self.model = model
+        let existing = model.gameProfile(for: item)
+        _resolution = State(initialValue: existing?.resolution)
+        _frameRate = State(initialValue: existing?.frameRate)
+        _preferHDR = State(initialValue: existing?.preferHDR10Bit)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(item.title) {
+                    Picker("Resolution", selection: $resolution) {
+                        Text("Use Global Default").tag(Optional<StreamResolution>.none)
+                        ForEach(StreamResolution.allCases) { r in
+                            Text(r.displayName).tag(Optional(r))
+                        }
+                    }
+
+                    Picker("Frame Rate", selection: $frameRate) {
+                        Text("Use Global Default").tag(Optional<StreamFrameRate>.none)
+                        ForEach(StreamFrameRate.allCases) { f in
+                            Text(f.displayName).tag(Optional(f))
+                        }
+                    }
+
+                    Picker("10-bit HDR10", selection: $preferHDR) {
+                        Text("Use Global Default").tag(Optional<Bool>.none)
+                        Text("Force HDR10").tag(Optional(true))
+                        Text("Force SDR 8-bit").tag(Optional(false))
+                    }
+                }
+            }
+            .navigationTitle("Game Profile")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Reset") {
+                        model.setGameProfile(nil, for: item)
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let ov = GameProfileOverride(
+                            resolution: resolution,
+                            frameRate: frameRate,
+                            preferHDR10Bit: preferHDR
+                        )
+                        model.setGameProfile(ov, for: item)
+                        dismiss()
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 380, minHeight: 280)
+        #endif
+    }
 }

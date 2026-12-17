@@ -13,6 +13,7 @@ public struct StreamSessionView: View {
     @State private var showVisionSpatialPopover = false
     @State private var visionControllerLocked = false
     @State private var showPointerLockBanner = false
+    @State private var showQuickMenuOverlay = false
 
     public init(model: AppViewModel) {
         self.model = model
@@ -84,6 +85,10 @@ public struct StreamSessionView: View {
 
             if !model.isSelfTestActive {
                 sessionStatusOverlay
+            }
+
+            if showQuickMenuOverlay {
+                quickMenuOverlay
             }
 
             #if os(macOS)
@@ -598,6 +603,17 @@ public struct StreamSessionView: View {
                 .help("Capture mouse for games (press Ctrl+Option, Option+Esc, or Cmd+Shift+L to escape)")
                 #endif
 
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showQuickMenuOverlay.toggle()
+                    }
+                    revealControls()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .prismSecondaryGlassButton()
+                .help("Quick Menu & Chord Guide")
+
                 Menu {
                     Button {
                         model.inputHub.pulseButton(.guide)
@@ -696,6 +712,99 @@ public struct StreamSessionView: View {
             }
             .padding(8)
             .prismGlassPill()
+        }
+    }
+
+    private var quickMenuOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.68)
+                .ignoresSafeArea()
+                .onTapGesture { showQuickMenuOverlay = false }
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("PrismPlay Quick Menu")
+                        .font(.headline)
+                    Spacer()
+                    Button {
+                        showQuickMenuOverlay = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    model.showTelemetryHUD.toggle()
+                } label: {
+                    Label(
+                        model.showTelemetryHUD ? "Hide Telemetry HUD" : "Show Telemetry HUD",
+                        systemImage: "chart.bar.xaxis"
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .prismSecondaryGlassButton()
+
+                Button {
+                    model.cycleActiveScalingMode()
+                } label: {
+                    Label(
+                        "Scaling: \(activeQuality.scalingMode.displayName)",
+                        systemImage: activeQuality.scalingMode.sfSymbolName
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .prismSecondaryGlassButton()
+
+                #if os(macOS) || os(iOS)
+                Button {
+                    model.inputHub.setPointerLocked(!model.inputHub.isPointerLocked)
+                } label: {
+                    Label(
+                        model.inputHub.isPointerLocked ? "Release Mouse Lock" : "Lock Mouse Pointer",
+                        systemImage: "cursorarrow.click.2"
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .prismSecondaryGlassButton()
+                #endif
+
+                #if os(iOS)
+                Button {
+                    model.showVirtualGamepad.toggle()
+                } label: {
+                    Label(
+                        model.showVirtualGamepad ? "Hide Virtual Gamepad" : "Show Virtual Gamepad",
+                        systemImage: "gamecontroller"
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .prismSecondaryGlassButton()
+                #endif
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Chord & Escape Guide")
+                        .font(.caption.bold())
+                    Text("• L1 + R1 + Menu: Toggle Stream Controls\n• Ctrl+Option / Option+Esc / Cmd+Shift+L: Release Mac Mouse Lock")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 4)
+
+                Button(role: .destructive) {
+                    showQuickMenuOverlay = false
+                    Task { await model.stopActiveStream() }
+                } label: {
+                    Label("Disconnect Stream", systemImage: "xmark")
+                        .frame(maxWidth: .infinity)
+                }
+                .prismProminentGlassButton()
+            }
+            .padding(20)
+            .frame(maxWidth: 420)
+            .foregroundStyle(.white)
+            .prismGlassCard(cornerRadius: 20)
+            .padding(24)
         }
     }
 

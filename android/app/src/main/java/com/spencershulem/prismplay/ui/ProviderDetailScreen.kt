@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -62,9 +63,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.spencershulem.prismplay.core.CatalogItem
+import com.spencershulem.prismplay.core.GameProfileOverride
 import com.spencershulem.prismplay.core.ManualHostEntry
 import com.spencershulem.prismplay.core.ProviderDescriptor
 import com.spencershulem.prismplay.core.ProviderId
+import com.spencershulem.prismplay.core.StreamResolution
 import com.spencershulem.prismplay.providers.GfnEndpoints
 
 private enum class ProviderTabMode(val label: String) {
@@ -86,11 +89,14 @@ fun ProviderDetailScreen(
     onToggleFavorite: (CatalogItem) -> Unit,
     onAddHost: (String, String, Int, String?) -> Unit,
     onWakeHost: (String) -> Unit,
-    onAdoptGfnToken: (String) -> Unit
+    onAdoptGfnToken: (String) -> Unit,
+    onSaveGameProfile: (String, GameProfileOverride) -> Unit = { _, _ -> },
+    onDeleteGameProfile: (String) -> Unit = {}
 ) {
     val defaultTab = if (provider.supportsCatalog) ProviderTabMode.LIBRARY else ProviderTabMode.PORTAL
     var selectedTab by remember(provider.id) { mutableStateOf(defaultTab) }
     var showAddHost by remember { mutableStateOf(false) }
+    var editingProfileItem by remember { mutableStateOf<CatalogItem?>(null) }
 
     val availableTabs = buildList {
         if (provider.supportsCatalog) add(ProviderTabMode.LIBRARY)
@@ -230,14 +236,30 @@ fun ProviderDetailScreen(
                     if (gfnPlayed.isNotEmpty()) {
                         item { Text("Recently Played on GeForce NOW", fontWeight = FontWeight.Bold) }
                         items(gfnPlayed, key = { "played-${it.id}" }) { item ->
-                            CatalogRowCard(item, state.favorites.any { it.id == item.id && it.providerId == item.providerId }, onLaunchItem, onToggleFavorite)
+                            val key = "${item.providerId.wireValue}:${item.id}"
+                            CatalogRowCard(
+                                item = item,
+                                isFavorite = state.favorites.any { it.id == item.id && it.providerId == item.providerId },
+                                hasProfile = state.gameProfiles.containsKey(key),
+                                onEditProfile = { editingProfileItem = item },
+                                onLaunchItem = onLaunchItem,
+                                onToggleFavorite = onToggleFavorite
+                            )
                         }
                     }
 
                     if (gfnLibrary.isNotEmpty()) {
                         item { Text("Your GeForce NOW Library", fontWeight = FontWeight.Bold) }
                         items(gfnLibrary, key = { "lib-${it.id}" }) { item ->
-                            CatalogRowCard(item, state.favorites.any { it.id == item.id && it.providerId == item.providerId }, onLaunchItem, onToggleFavorite)
+                            val key = "${item.providerId.wireValue}:${item.id}"
+                            CatalogRowCard(
+                                item = item,
+                                isFavorite = state.favorites.any { it.id == item.id && it.providerId == item.providerId },
+                                hasProfile = state.gameProfiles.containsKey(key),
+                                onEditProfile = { editingProfileItem = item },
+                                onLaunchItem = onLaunchItem,
+                                onToggleFavorite = onToggleFavorite
+                            )
                         }
                     }
 
@@ -246,7 +268,15 @@ fun ProviderDetailScreen(
                             item { Text("Browse Catalog", fontWeight = FontWeight.Bold) }
                         }
                         items(gfnBrowse, key = { "browse-${it.id}" }) { item ->
-                            CatalogRowCard(item, state.favorites.any { it.id == item.id && it.providerId == item.providerId }, onLaunchItem, onToggleFavorite)
+                            val key = "${item.providerId.wireValue}:${item.id}"
+                            CatalogRowCard(
+                                item = item,
+                                isFavorite = state.favorites.any { it.id == item.id && it.providerId == item.providerId },
+                                hasProfile = state.gameProfiles.containsKey(key),
+                                onEditProfile = { editingProfileItem = item },
+                                onLaunchItem = onLaunchItem,
+                                onToggleFavorite = onToggleFavorite
+                            )
                         }
                     } else if (catalog.isEmpty() && hosts.isEmpty()) {
                         item {
@@ -272,7 +302,15 @@ fun ProviderDetailScreen(
                         }
                     } else {
                         items(favorites, key = { "fav-${it.id}" }) { item ->
-                            CatalogRowCard(item, true, onLaunchItem, onToggleFavorite)
+                            val key = "${item.providerId.wireValue}:${item.id}"
+                            CatalogRowCard(
+                                item = item,
+                                isFavorite = true,
+                                hasProfile = state.gameProfiles.containsKey(key),
+                                onEditProfile = { editingProfileItem = item },
+                                onLaunchItem = onLaunchItem,
+                                onToggleFavorite = onToggleFavorite
+                            )
                         }
                     }
                 }
@@ -297,6 +335,53 @@ fun ProviderDetailScreen(
             onSave = { name, addr, port, mac ->
                 onAddHost(name, addr, port, mac)
                 showAddHost = false
+            }
+        )
+    }
+
+    editingProfileItem?.let { item ->
+        val key = "${item.providerId.wireValue}:${item.id}"
+        val existing = state.gameProfiles[key]
+        var res by remember(key) { mutableStateOf(existing?.resolution) }
+        var fps by remember(key) { mutableStateOf(existing?.targetFps) }
+        var hdr by remember(key) { mutableStateOf(existing?.preferHdr10) }
+
+        AlertDialog(
+            onDismissRequest = { editingProfileItem = null },
+            title = { Text("Per-Game Profile: ${item.title}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Resolution", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(null to "Global", StreamResolution.P1080 to "1080p", StreamResolution.P1440 to "1440p", StreamResolution.UHD_4K to "4K").forEach { (r, lbl) ->
+                            OutlinedButton(onClick = { res = r }, enabled = res != r) { Text(lbl) }
+                        }
+                    }
+                    Text("Frame Rate", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(null to "Global", 60 to "60", 90 to "90", 120 to "120").forEach { (f, lbl) ->
+                            OutlinedButton(onClick = { fps = f }, enabled = fps != f) { Text(lbl) }
+                        }
+                    }
+                    Text("HDR10", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(null to "Global", true to "HDR", false to "SDR").forEach { (h, lbl) ->
+                            OutlinedButton(onClick = { hdr = h }, enabled = hdr != h) { Text(lbl) }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    onDeleteGameProfile(key)
+                    editingProfileItem = null
+                }) { Text("Reset") }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onSaveGameProfile(key, GameProfileOverride(resolution = res, targetFps = fps, preferHdr10 = hdr))
+                    editingProfileItem = null
+                }) { Text("Save") }
             }
         )
     }
@@ -350,6 +435,8 @@ private fun HostRowCard(
 private fun CatalogRowCard(
     item: CatalogItem,
     isFavorite: Boolean,
+    hasProfile: Boolean = false,
+    onEditProfile: () -> Unit = {},
     onLaunchItem: (CatalogItem) -> Unit,
     onToggleFavorite: (CatalogItem) -> Unit
 ) {
@@ -382,6 +469,13 @@ private fun CatalogRowCard(
                         AssistChip(onClick = {}, label = { Text("In Library") })
                     }
                 }
+            }
+            IconButton(onClick = onEditProfile) {
+                Icon(
+                    imageVector = Icons.Default.Tune,
+                    contentDescription = "Per-Game Profile",
+                    tint = if (hasProfile) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             IconButton(onClick = { onToggleFavorite(item) }) {
                 Icon(

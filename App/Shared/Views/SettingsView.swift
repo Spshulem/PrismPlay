@@ -10,6 +10,8 @@ import UIKit
 public struct SettingsView: View {
     @Bindable var model: AppViewModel
     @Environment(\.purchase) private var purchase
+    @State private var syncBundleText = ""
+    @State private var syncStatusMessage: String?
 
     public init(model: AppViewModel) {
         self.model = model
@@ -21,6 +23,7 @@ public struct SettingsView: View {
             tipJarSection
             setupAndServicesSection
             connectedAccountsSection
+            crossDeviceSyncSection
             disclaimersSection
             licensesSection
         }
@@ -361,6 +364,58 @@ public struct SettingsView: View {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // MARK: - Cross-Device Sync
+
+    private var crossDeviceSyncSection: some View {
+        Section("Cross-Device Sync (Linux / Windows / Android / Apple)") {
+            Text("Export or import Favorites, Hosts, Stream Settings, and Per-Game Profiles across your non-Apple and Apple devices.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 12) {
+                Button {
+                    let json = model.exportSyncBundleJSON()
+                    syncBundleText = json
+                    #if os(macOS)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(json, forType: .string)
+                    #elseif canImport(UIKit) && !os(tvOS)
+                    UIPasteboard.general.string = json
+                    #endif
+                    syncStatusMessage = "Exported sync bundle JSON and copied to clipboard."
+                } label: {
+                    Label("Export Sync JSON", systemImage: "square.and.arrow.up")
+                }
+
+                #if !os(tvOS)
+                Button {
+                    switch model.importSyncBundleJSON(syncBundleText) {
+                    case let .success(added):
+                        syncStatusMessage = "Imported bundle (\(added) new favorites merged)."
+                    case let .failure(error):
+                        syncStatusMessage = "Import failed: \(error.localizedDescription)"
+                    }
+                } label: {
+                    Label("Import Sync JSON", systemImage: "square.and.arrow.down")
+                }
+                .disabled(syncBundleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                #endif
+            }
+
+            #if !os(tvOS)
+            TextEditor(text: $syncBundleText)
+                .font(.caption.monospaced())
+                .frame(minHeight: 84, maxHeight: 140)
+            #endif
+
+            if let msg = syncStatusMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(.tint)
             }
         }
     }

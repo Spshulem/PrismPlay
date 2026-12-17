@@ -77,11 +77,29 @@ export interface ManualHostEntry {
   isPaired: boolean;
 }
 
+export interface GameProfileOverride {
+  resolution?: StreamResolution | null;
+  targetFps?: number | null;
+  bitrateMbps?: number | null;
+  preferHdr10?: boolean | null;
+  deadzone?: number | null;
+  gyroToMouse?: boolean | null;
+}
+
 export interface PersistedAppState {
   quality: StreamQualityConfig;
   favorites: CatalogItem[];
   recents: CatalogItem[];
   hosts: ManualHostEntry[];
+  gameProfiles?: Record<string, GameProfileOverride>;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  publishedAt?: string | null;
 }
 
 export interface PlatformInfo {
@@ -117,6 +135,7 @@ declare global {
       setFullscreen: (enabled: boolean) => Promise<boolean>;
       setWakeLock: (active: boolean) => Promise<boolean>;
       clearPartition: (partition: string) => Promise<boolean>;
+      checkForUpdates: () => Promise<UpdateCheckResult>;
     };
   }
 }

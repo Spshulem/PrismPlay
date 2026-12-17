@@ -151,6 +151,42 @@ struct PrismCoreTests {
         #expect(decoded.visionSpatial == custom.visionSpatial)
         #expect(VisionWindowPreset.ultrawide21x9.sizePoints.width == 1720)
     }
+
+    @Test("GameProfileOverride and PrismSyncBundle apply and round-trip via Codable")
+    func gameProfileAndSyncBundleRoundTrip() throws {
+        let base = StreamQualityConfig(
+            resolution: .auto,
+            frameRate: .fps120,
+            colorMode: .hdr10Bit,
+            maxBitrateMbps: 75
+        )
+        let override = GameProfileOverride(
+            resolution: .p1440,
+            frameRate: .fps90,
+            maxBitrateMbps: 150,
+            preferHDR10Bit: false,
+            deadzone: 0.2,
+            gyroToMouse: true
+        )
+        let effective = base.applying(override)
+        #expect(effective.resolution == .p1440)
+        #expect(effective.frameRate == .fps90)
+        #expect(effective.maxBitrateMbps == 100)
+        #expect(effective.colorMode == .sdr8Bit)
+        #expect(effective.controllerProfile.enableGyroAimingToRightStick == true)
+
+        let bundle = PrismSyncBundle(
+            version: 1,
+            exportedAt: "2026-12-16T20:00:00Z",
+            quality: effective,
+            favorites: [],
+            hosts: [],
+            gameProfiles: ["geforceNow:cyberpunk": override]
+        )
+        let data = try JSONEncoder().encode(bundle)
+        let roundTripped = try JSONDecoder().decode(PrismSyncBundle.self, from: data)
+        #expect(roundTripped == bundle)
+    }
 }
 
 private final class MockProvider: StreamingProvider, @unchecked Sendable {

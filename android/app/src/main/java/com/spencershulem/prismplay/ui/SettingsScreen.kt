@@ -37,11 +37,15 @@ import com.spencershulem.prismplay.core.StreamVideoCodec
 fun SettingsScreen(
     state: PrismUiState,
     onQualityChange: (StreamQualityConfig) -> Unit,
+    onExportSyncBundle: () -> String,
+    onImportSyncBundle: (String) -> String,
     onSubmitFeedback: (FeedbackCategory, String, String?, String?, String?, (String) -> Unit) -> Unit
 ) {
     val q = state.quality
     val caps = state.capabilities
     var showFeedback by remember { mutableStateOf(false) }
+    var syncJson by remember { mutableStateOf("") }
+    var syncStatus by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -131,6 +135,39 @@ fun SettingsScreen(
                     ) {
                         Text("Controller Haptics")
                         Switch(checked = q.enableHaptics, onCheckedChange = { onQualityChange(q.copy(enableHaptics = it)) })
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Cross-Device Sync (Backup & Restore)", fontWeight = FontWeight.Bold)
+                    Text(
+                        "Export or import Favorites, Manual Hosts, Stream Settings, and Per-Game Profiles across Linux, Steam Deck, Windows, Android, and Apple devices.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            syncJson = onExportSyncBundle()
+                            syncStatus = "Exported sync bundle JSON below."
+                        }) { Text("Export JSON") }
+                        Button(
+                            onClick = { syncStatus = onImportSyncBundle(syncJson) },
+                            enabled = syncJson.isNotBlank()
+                        ) { Text("Import JSON") }
+                    }
+                    OutlinedTextField(
+                        value = syncJson,
+                        onValueChange = { syncJson = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Sync Bundle JSON") },
+                        maxLines = 4
+                    )
+                    syncStatus?.let { msg ->
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }

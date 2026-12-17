@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CatalogItem } from '../types';
 import { buildGfnPeerSignInUrl } from '../streaming/gfnWebRTC';
 import {
+  applyGameProfile,
   defaultQualityForPlatform,
   mergeRemoteRecents,
   recommendedDimensionsForDisplay,
@@ -81,5 +82,20 @@ describe('PrismPlay Desktop stateSync & Steam Deck presets', () => {
     const split = splitGfnCatalog(catalog);
     expect(split.recentlyPlayed.map((i) => i.id)).toEqual(['newer-game', 'older-game']);
     expect(split.library.map((i) => i.id)).toEqual(['local-1']);
+  });
+
+  it('applies per-game profile overrides and clamps bitrate safely', () => {
+    const base = defaultQualityForPlatform(false, 3840, 2160);
+    const updated = applyGameProfile(base, {
+      resolution: 'p1440',
+      targetFps: 90,
+      bitrateMbps: 500,
+      preferHdr10: false
+    });
+    expect(updated.resolution).toBe('p1440');
+    expect(updated.targetFps).toBe(90);
+    expect(updated.bitrateMbps).toBe(150);
+    expect(updated.preferHdr10).toBe(false);
+    expect(applyGameProfile(base, null)).toEqual(base);
   });
 });

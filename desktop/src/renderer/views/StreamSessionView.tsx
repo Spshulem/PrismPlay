@@ -1,14 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Gamepad2, Maximize2, ShieldAlert, X } from 'lucide-react';
+import { Gamepad2, Maximize2, ShieldAlert, Sliders, X } from 'lucide-react';
 import { triggerDualRumble } from '../hooks/useGamepadNav';
 import { GfnWebRTCSession, type LiveStreamMetrics } from '../streaming/gfnWebRTC';
 import { XboxWebRTCSession } from '../streaming/xboxWebRTC';
-import type { CatalogItem, GamepadStatus, StreamQualityConfig } from '../types';
+import type {
+  CatalogItem,
+  GamepadStatus,
+  ManualHostEntry,
+  StreamQualityConfig
+} from '../types';
 
 interface Props {
   item: CatalogItem | null;
   selfTestMode: boolean;
   quality: StreamQualityConfig;
+  hosts?: ManualHostEntry[];
   gamepad: GamepadStatus;
   onCycleScaling: () => void;
   onClose: () => void;
@@ -18,15 +24,19 @@ export const StreamSessionView: React.FC<Props> = ({
   item,
   selfTestMode,
   quality,
+  hosts = [],
   gamepad,
   onCycleScaling,
   onClose
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastChordToggleRef = useRef(0);
   const [measuredFps, setMeasuredFps] = useState(0);
   const [hasLiveVideo, setHasLiveVideo] = useState(false);
   const [pointerLocked, setPointerLocked] = useState(false);
+  const [showHud, setShowHud] = useState(true);
+  const [showQuickMenu, setShowQuickMenu] = useState(false);
   const [metrics, setMetrics] = useState<LiveStreamMetrics | null>(null);
   const [sessionInfo, setSessionInfo] = useState<string>(
     selfTestMode
@@ -97,6 +107,54 @@ export const StreamSessionView: React.FC<Props> = ({
           }
         )
         .catch((err: Error) => setSessionInfo(err.message));
+    } else if (item.providerId === 'moonlight') {
+      const host =
+        hosts.find((h) => h.providerId === 'moonlight' && h.address === item.metadata.address) ??
+        hosts.find((h) => h.providerId === 'moonlight');
+      const address = item.metadata.address ?? host?.address;
+      const port = Number(item.metadata.port ?? host?.port ?? 47989);
+      const appId = item.metadata.appId ?? item.id;
+      if (address && window.prism) {
+        setSessionInfo(`Negotiating Sunshine / Apollo RTSP on ${address}:${port}...`);
+        void window.prism
+          .rpc<{ rtspUrl: string; rtspHandshakeOk: boolean }>('moonlight_launch_app', {
+            address,
+            port,
+            appId
+          })
+          .then((res) => {
+            setSessionInfo(
+              res.rtspHandshakeOk
+                ? `Moonlight RTSP READY (${res.rtspUrl}) · 60Hz input bridge active`
+                : `Launched ${item.title} (${res.rtspUrl}) · host did not answer RTSP on 48010`
+            );
+          })
+          .catch((err: Error) => setSessionInfo(err.message));
+      } else {
+        setSessionInfo(`Connected target ${item.title} (${item.subtitle})`);
+      }
+    } else if (item.providerId === 'playStationRemote') {
+      const host =
+        hosts.find(
+          (h) => h.providerId === 'playStationRemote' && h.address === item.metadata.address
+        ) ?? hosts.find((h) => h.providerId === 'playStationRemote');
+      const address = item.metadata.address ?? host?.address;
+      const port = Number(item.metadata.port ?? host?.port ?? 9302);
+      if (address && window.prism) {
+        setSessionInfo(`Probing PlayStation Remote Play console ${address}:${port}...`);
+        void window.prism
+          .rpc<{ reachable: boolean; latencyMs: number }>('ps_connect_probe', { address, port })
+          .then((res) => {
+            setSessionInfo(
+              res.reachable
+                ? `PS Console ${address} reachable (${res.latencyMs}ms) · DualSense HID encoder active`
+                : `Console ${address}:${port} did not answer UDP SRCH (try Wake-on-LAN first)`
+            );
+          })
+          .catch((err: Error) => setSessionInfo(err.message));
+      } else {
+        setSessionInfo(`Connected target ${item.title} (${item.subtitle})`);
+      }
     } else {
       setSessionInfo(`Connected target ${item.title} (${item.subtitle})`);
     }
@@ -169,10 +227,56 @@ export const StreamSessionView: React.FC<Props> = ({
   }, [hasLiveVideo, gamepad.leftStickX, gamepad.leftStickY]);
 
   useEffect(() => {
+    const chordMatched =
+      (gamepad.activeMask & 0x0310) === 0x0310 || (gamepad.activeMask & 0x0030) === 0x0030;
+    if (!chordMatched) return;
+    const now = Date.now();
+    if (now - lastChordToggleRef.current > 600) {
+      lastChordToggleRef.current = now;
+      if (document.pointerLockElement) document.exitPointerLock();
+      setShowQuickMenu((v) => !v);
+    }
+  }, [gamepad.activeMask]);
+
+  useEffect(() => {
+    if (!item || (item.providerId !== 'moonlight' && item.providerId !== 'playStationRemote')) {
+      return;
+    }
+    if (!gamepad.connected || !window.prism) return;
+    const method =
+      item.providerId === 'moonlight' ? 'moonlight_encode_gamepad' : 'ps_encode_dualsense';
+    let seq = 1;
+    const id = window.setInterval(() => {
+      void window.prism?.rpc(method, {
+        sequence: seq++,
+        state: {
+          controllerIndex: 0,
+          buttons: gamepad.activeMask,
+          leftTrigger: gamepad.leftTrigger,
+          rightTrigger: gamepad.rightTrigger,
+          leftStickX: gamepad.leftStickX,
+          leftStickY: gamepad.leftStickY,
+          rightStickX: gamepad.rightStickX,
+          rightStickY: gamepad.rightStickY
+        }
+      });
+    }, 16);
+    return () => clearInterval(id);
+  }, [item, gamepad]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        if (document.pointerLockElement) document.exitPointerLock();
+        setShowQuickMenu((v) => !v);
+        return;
+      }
       if ((e.ctrlKey && e.altKey) || e.key === 'Escape') {
         if (document.pointerLockElement) {
           document.exitPointerLock();
+        } else if (showQuickMenu && e.key === 'Escape') {
+          setShowQuickMenu(false);
         } else if (e.key === 'Escape') {
           onClose();
         }
@@ -180,7 +284,7 @@ export const StreamSessionView: React.FC<Props> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, showQuickMenu]);
 
   const objectFit =
     quality.scalingMode === 'fit'
@@ -195,20 +299,24 @@ export const StreamSessionView: React.FC<Props> = ({
   return (
     <div className="stream-overlay">
       <div className="stream-hud">
-        <div
-          className="glass-card"
-          style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px' }}
-        >
-          <span className="pill green">{hudFps} FPS</span>
-          <span style={{ fontSize: 13, fontWeight: 600 }}>
-            {selfTestMode ? 'Video Lab Self-Test' : item?.title}
-          </span>
-          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            {hudRes} · {metrics?.codecName ?? quality.videoCodec} ·{' '}
-            {metrics ? `${metrics.bitrateMbps.toFixed(1)} Mbps` : `${quality.bitrateMbps} Mbps`}
-            {metrics && metrics.rttMs > 0 ? ` · ${metrics.rttMs.toFixed(0)}ms` : ''}
-          </span>
-        </div>
+        {showHud ? (
+          <div
+            className="glass-card"
+            style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px' }}
+          >
+            <span className="pill green">{hudFps} FPS</span>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>
+              {selfTestMode ? 'Video Lab Self-Test' : item?.title}
+            </span>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              {hudRes} · {metrics?.codecName ?? quality.videoCodec} ·{' '}
+              {metrics ? `${metrics.bitrateMbps.toFixed(1)} Mbps` : `${quality.bitrateMbps} Mbps`}
+              {metrics && metrics.rttMs > 0 ? ` · ${metrics.rttMs.toFixed(0)}ms` : ''}
+            </span>
+          </div>
+        ) : (
+          <div />
+        )}
 
         <div style={{ display: 'flex', gap: 8 }}>
           {hasLiveVideo && (
@@ -237,12 +345,70 @@ export const StreamSessionView: React.FC<Props> = ({
             <Maximize2 size={14} />
             Scale: {quality.scalingMode}
           </button>
+          <button
+            type="button"
+            className="btn"
+            data-focusable="true"
+            onClick={() => setShowQuickMenu((v) => !v)}
+          >
+            <Sliders size={14} />
+            Quick Menu
+          </button>
           <button type="button" className="btn btn-danger" data-focusable="true" onClick={onClose}>
             <X size={14} />
             Disconnect (Esc)
           </button>
         </div>
       </div>
+
+      {showQuickMenu && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'rgba(2, 6, 23, 0.72)',
+            display: 'grid',
+            placeItems: 'center',
+            zIndex: 30,
+            padding: 20
+          }}
+        >
+          <div className="glass-card" style={{ width: '100%', maxWidth: 420, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontWeight: 700, fontSize: 16 }}>PrismPlay Quick Menu</span>
+              <button type="button" className="btn" onClick={() => setShowQuickMenu(false)}>
+                Close
+              </button>
+            </div>
+            <button type="button" className="btn" onClick={() => setShowHud((v) => !v)}>
+              {showHud ? 'Hide Telemetry HUD' : 'Show Telemetry HUD'}
+            </button>
+            <button type="button" className="btn" onClick={onCycleScaling}>
+              Cycle Scaling Mode ({quality.scalingMode})
+            </button>
+            {pointerLocked && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  document.exitPointerLock();
+                }}
+              >
+                Release Pointer Lock
+              </button>
+            )}
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.55 }}>
+              <strong>Chord Guide:</strong>
+              <br />• <strong>L1 + R1 + Start</strong> or <strong>Back + Start</strong> or{' '}
+              <strong>Ctrl+Shift+M</strong>: Quick Menu
+              <br />• <strong>Ctrl+Alt</strong> or <strong>Esc</strong>: Release Pointer Lock / Disconnect
+            </div>
+            <button type="button" className="btn btn-danger" onClick={onClose}>
+              Disconnect Stream
+            </button>
+          </div>
+        </div>
+      )}
 
       {hasLiveVideo ? (
         <video
