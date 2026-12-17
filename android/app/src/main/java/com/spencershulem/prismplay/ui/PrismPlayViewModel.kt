@@ -539,7 +539,19 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateQuality(next: StreamQualityConfig) {
         store.saveQuality(next)
-        _uiState.update { it.copy(quality = next) }
+        _uiState.update { it.copy(quality = next, activeEffectiveQuality = next) }
+    }
+
+    fun applySafeProfile() {
+        val safe = _uiState.value.quality.copy(
+            resolution = com.spencershulem.prismplay.core.StreamResolution.P1080,
+            targetFps = 60,
+            videoCodec = com.spencershulem.prismplay.core.StreamVideoCodec.H264,
+            preferHdr10 = false,
+            bitrateMbps = 25
+        )
+        updateQuality(safe)
+        _uiState.update { it.copy(noticeMessage = "Switched to 1080p 60Hz SDR safe profile.") }
     }
 
     fun addHost(providerId: ProviderId, name: String, address: String, port: Int, mac: String?) {

@@ -3,7 +3,9 @@ import type { CatalogItem } from '../types';
 import { buildGfnPeerSignInUrl } from '../streaming/gfnWebRTC';
 import {
   applyGameProfile,
+  classifyNetworkHealth,
   defaultQualityForPlatform,
+  domCodeToHidUsage,
   mergeRemoteRecents,
   recommendedDimensionsForDisplay,
   splitGfnCatalog
@@ -97,5 +99,14 @@ describe('PrismPlay Desktop stateSync & Steam Deck presets', () => {
     expect(updated.bitrateMbps).toBe(150);
     expect(updated.preferHdr10).toBe(false);
     expect(applyGameProfile(base, null)).toEqual(base);
+  });
+
+  it('classifies adaptive network health and maps DOM keycodes to USB HID usages', () => {
+    expect(classifyNetworkHealth(18, 0.0).label).toBe('Good');
+    expect(classifyNetworkHealth(60, 0.8).label).toBe('Fair');
+    expect(classifyNetworkHealth(110, 2.0)).toEqual({ label: 'Poor', suggestSafeFallback: true });
+    expect(domCodeToHidUsage('KeyW')).toBe(0x1a);
+    expect(domCodeToHidUsage('Enter')).toBe(0x28);
+    expect(domCodeToHidUsage('Slash')).toBe(0x38);
   });
 });

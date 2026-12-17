@@ -143,31 +143,40 @@
           };
           ws.onerror = function () { notifyStatus('WebSocket signaling error'); };
 
-          statsTimer = setInterval(async function () {
-            if (!pc) return;
-            const rep = await pc.getStats();
+        function notifyStats(pcInstance) {
+          if (!pcInstance) return;
+          pcInstance.getStats().then(function (rep) {
+            let fps = 0, w = 0, h = 0, rttMs = 0, lossPct = 0;
             rep.forEach(function (st) {
-              if (st.type === 'inbound-rtp' && st.kind === 'video') {
-                if (window.PrismAndroidBridge && window.PrismAndroidBridge.onStats) {
-                  window.PrismAndroidBridge.onStats(
-                    Math.round(st.framesPerSecond || 0),
-                    st.frameWidth || 0,
-                    st.frameHeight || 0
-                  );
-                }
+              if (st.type === 'candidate-pair' && st.state === 'succeeded' && typeof st.currentRoundTripTime === 'number') {
+                rttMs = st.currentRoundTripTime * 1000;
+              } else if (st.type === 'inbound-rtp' && st.kind === 'video') {
+                fps = Math.round(st.framesPerSecond || 0);
+                w = st.frameWidth || 0;
+                h = st.frameHeight || 0;
+                const tot = (st.packetsReceived || 0) + (st.packetsLost || 0);
+                lossPct = tot > 0 ? ((st.packetsLost || 0) / tot) * 100 : 0;
               }
             });
-          }, 1000);
+            if (window.PrismAndroidBridge && window.PrismAndroidBridge.onStats) {
+              window.PrismAndroidBridge.onStats(fps, w, h, Math.round(rttMs), lossPct);
+            }
+          }).catch(function () {});
+        }
+
+          statsTimer = setInterval(function () { notifyStats(pc); }, 1000);
         };
 
-        window.PrismSendGamepadBytes = function (b64) {
+        window.PrismSendInputBytes = function (b64) {
           if (!inputCh || inputCh.readyState !== 'open') return;
           const bin = atob(b64);
           const arr = new Uint8Array(bin.length);
           for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
           inputCh.send(arr);
         };
+        window.PrismSendGamepadBytes = window.PrismSendInputBytes;
 
+        let xboxControlCh = null;
         let xboxInputCh = null;
         window.PrismStartXboxStream = async function (configJson) {
           const cfg = JSON.parse(configJson);
@@ -176,9 +185,24 @@
           pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
           pc.addTransceiver('video', { direction: 'recvonly' });
           pc.addTransceiver('audio', { direction: 'recvonly' });
-          pc.createDataChannel('control');
+          xboxControlCh = pc.createDataChannel('control');
           xboxInputCh = pc.createDataChannel('input');
           pc.createDataChannel('message');
+          xboxInputCh.binaryType = 'arraybuffer';
+
+          xboxControlCh.onopen = function () {
+            if (cfg.authJson) xboxControlCh.send(cfg.authJson);
+            if (cfg.gamepadAddedJson) xboxControlCh.send(cfg.gamepadAddedJson);
+          };
+
+          xboxInputCh.onmessage = function (ev) {
+            if (ev.data instanceof ArrayBuffer && window.PrismAndroidBridge && window.PrismAndroidBridge.onXboxVibration) {
+              const bytes = new Uint8Array(ev.data);
+              let bin = '';
+              for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+              window.PrismAndroidBridge.onXboxVibration(btoa(bin));
+            }
+          };
 
           pc.ontrack = function (ev) {
             video.srcObject = ev.streams[0] || new MediaStream([ev.track]);
@@ -219,34 +243,22 @@
           } catch {}
 
           notifyStatus('Streaming Xbox');
-          statsTimer = setInterval(async function () {
-            if (!pc) return;
-            const rep = await pc.getStats();
-            rep.forEach(function (st) {
-              if (st.type === 'inbound-rtp' && st.kind === 'video') {
-                if (window.PrismAndroidBridge && window.PrismAndroidBridge.onStats) {
-                  window.PrismAndroidBridge.onStats(
-                    Math.round(st.framesPerSecond || 0),
-                    st.frameWidth || 0,
-                    st.frameHeight || 0
-                  );
-                }
-              }
-            });
-          }, 1000);
+          statsTimer = setInterval(function () { notifyStats(pc); }, 1000);
         };
 
-        window.PrismSendXboxGamepad = function (buttons, lt, rt, lx, ly, rx, ry) {
+        window.PrismSendXboxBinary = function (b64) {
           if (!xboxInputCh || xboxInputCh.readyState !== 'open') return;
-          try {
-            xboxInputCh.send(JSON.stringify({ buttons, lt, rt, lx, ly, rx, ry, ts: Date.now() }));
-          } catch {}
+          const bin = atob(b64);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          xboxInputCh.send(arr);
         };
 
         window.PrismStopStream = function () {
           if (hbTimer) clearInterval(hbTimer);
           if (statsTimer) clearInterval(statsTimer);
           if (inputCh) inputCh.close();
+          if (xboxControlCh) xboxControlCh.close();
           if (xboxInputCh) xboxInputCh.close();
           if (ws) ws.close();
           if (pc) pc.close();

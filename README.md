@@ -10,7 +10,9 @@
 
 | Platform | Package / Channel | Notes |
 | --- | --- | --- |
-| **Apple (iOS / iPadOS / macOS / visionOS / tvOS)** | [**Join Public TestFlight**](https://testflight.apple.com/join/fpPuEuD6) | Native MetalFX 5K / 120Hz / HDR10 Build |
+| **Apple (iOS / iPadOS / macOS / visionOS / tvOS)** | [**Join Public TestFlight**](https://testflight.apple.com/join/fpPuEuD6) | Native MetalFX 5K / 120Hz / HDR10 Build + Voice Dictation |
+| **macOS (Direct Download)** | [GitHub Releases](https://github.com/Spshulem/PrismPlay/releases/latest) · `brew install --cask spshulem/prismplay/prismplay` | Ad-hoc signed `.dmg` & [`Casks/prismplay.rb`](Casks/prismplay.rb) |
+| **Showcase & Docs** | [spshulem.github.io/PrismPlay](https://spshulem.github.io/PrismPlay/) | Platform matrix, architecture & quick-start guide |
 | **Steam Deck (SteamOS Gaming Mode)** | `curl -fsSL https://raw.githubusercontent.com/Spshulem/PrismPlay/main/scripts/install-steamdeck.sh \| bash` | Installs `.AppImage`, desktop entry, VA-API & controller flags |
 | **Linux (x86_64)** | [GitHub Releases](https://github.com/Spshulem/PrismPlay/releases/latest) | `.AppImage`, `.deb`, `.tar.gz`, and Flatpak manifest (`com.spencershulem.PrismPlay.yml`) |
 | **Windows (x64)** | [GitHub Releases](https://github.com/Spshulem/PrismPlay/releases/latest) | Signed/packaged NSIS Setup `.exe` & Portable `.exe` |
@@ -26,7 +28,7 @@
   - `CAMetalLayer` Extended Dynamic Range (`rgba16Float`, `wantsExtendedDynamicRangeContent = true`) + zero-copy `CVMetalTextureCache` + **MetalFX** spatial upscaling.
   - Native Apple `AudioToolbox` Opus audio engine (`PrismOpusAudioPlayer`) alongside WebRTC audio.
 - **Unified Input & Haptics (`UnifiedInputHub` + `ControllerHapticsEngine`)**
-  - Full `GameController.framework` support (DualSense, Xbox, MFi), `CoreHaptics` controller rumble & adaptive triggers, iPhone Taptic Engine fallback, `GCMouse` relative pointer lock, `GCKeyboard` capture, and touch gamepad overlay.
+  - Full `GameController.framework` support (DualSense, Xbox, MFi), `CoreHaptics` controller rumble & adaptive triggers, iPhone Taptic Engine fallback, `GCMouse` relative pointer lock, `GCKeyboard` capture, touch gamepad overlay, and **Voice Dictation-to-Chat (WoW / MMO Mode)** with `/p`, `/g`, `/r`, `/s`, and `Direct` channel prefixes + `Enter → Type → Enter` macro injection.
 - **Multi-Service Hub + Web Portal + Built-In Self-Test**
   - **PC Cloud Stream (`ProviderGFN`):** OAuth PKCE & Device Code, CloudMatch up to 5K/120Hz/HDR10, WebRTC Main10/AV1/Multiopus, direct NVST transport, plus persistent fullscreen Web Portal mode.
   - **Console Cloud & Remote (`ProviderXbox`):** Microsoft Device Code, XBL/XSTS/GSSV, Xbox Cloud Gaming WebRTC & home console remote play.

@@ -1,6 +1,7 @@
 package com.spencershulem.prismplay.providers
 
 import com.spencershulem.prismplay.core.CatalogItem
+import com.spencershulem.prismplay.core.GamepadInputState
 import com.spencershulem.prismplay.core.ProviderId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -18,6 +19,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 object XboxEndpoints {
     const val MICROSOFT_CLIENT_ID = "1f907974-e22b-4810-a9de-d9647380c97e"
@@ -489,4 +492,76 @@ object XboxClient {
         sessionUrl: String,
         candidatesJson: String
     ): String = withContext(Dispatchers.IO) { exchangeIceBlocking(client, ctx, sessionUrl, candidatesJson) }
+}
+
+data class XboxVibrationCommand(
+    val controllerIndex: Int,
+    val leftMotor: Float,
+    val rightMotor: Float,
+    val durationMs: Long
+)
+
+object XboxInputCodec {
+    private fun mapButtons(mask: Int): Short {
+        var out = 0
+        if ((mask and 0x0400) != 0) out = out or 0x0002
+        if ((mask and 0x0010) != 0) out = out or 0x0004
+        if ((mask and 0x0020) != 0) out = out or 0x0008
+        if ((mask and 0x1000) != 0) out = out or 0x0010
+        if ((mask and 0x2000) != 0) out = out or 0x0020
+        if ((mask and 0x4000) != 0) out = out or 0x0040
+        if ((mask and 0x8000) != 0) out = out or 0x0080
+        if ((mask and 0x0001) != 0) out = out or 0x0100
+        if ((mask and 0x0002) != 0) out = out or 0x0200
+        if ((mask and 0x0004) != 0) out = out or 0x0400
+        if ((mask and 0x0008) != 0) out = out or 0x0800
+        if ((mask and 0x0100) != 0) out = out or 0x1000
+        if ((mask and 0x0200) != 0) out = out or 0x2000
+        if ((mask and 0x0040) != 0) out = out or 0x4000
+        if ((mask and 0x0080) != 0) out = out or 0x8000
+        return out.toShort()
+    }
+
+    fun encodeGamepadReport(
+        state: GamepadInputState,
+        sequence: Int,
+        timestampMs: Double = System.currentTimeMillis().toDouble()
+    ): ByteArray {
+        val buf = ByteBuffer.allocate(38).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putShort(2)
+        buf.putInt(sequence)
+        buf.putDouble(timestampMs)
+        buf.put(1)
+        buf.put((state.controllerIndex and 3).toByte())
+        buf.putShort(mapButtons(state.buttons))
+        buf.putShort((state.leftStickX.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+        buf.putShort((state.leftStickY.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+        buf.putShort((state.rightStickX.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+        buf.putShort((state.rightStickY.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+        buf.putShort((state.leftTrigger.coerceIn(0f, 1f) * 65535f).toInt().toShort())
+        buf.putShort((state.rightTrigger.coerceIn(0f, 1f) * 65535f).toInt().toShort())
+        buf.putInt(0)
+        buf.putInt(0)
+        return buf.array()
+    }
+
+    fun decodeVibrationPacket(data: ByteArray): XboxVibrationCommand? {
+        if (data.size < 2) return null
+        val flags = (data[0].toInt() and 0xFF) or ((data[1].toInt() and 0xFF) shl 8)
+        var offset = 2
+        if ((flags and 16) != 0) offset += 8
+        if ((flags and 128) == 0 || offset + 8 > data.size) return null
+        offset += 1
+        val idx = data[offset].toInt() and 0xFF
+        val left = ((data[offset + 1].toInt() and 0xFF).coerceAtMost(100)) / 100f
+        val right = ((data[offset + 2].toInt() and 0xFF).coerceAtMost(100)) / 100f
+        val dur = ((data[offset + 5].toInt() and 0xFF) or ((data[offset + 6].toInt() and 0xFF) shl 8)).toLong()
+        return XboxVibrationCommand(idx, left, right, dur.coerceAtLeast(50L))
+    }
+
+    fun controlAuthorizationJson(): String =
+        """{"message":"authorizationRequest","accessKey":"4BDB3609-C1F1-4195-9B37-FEFF45DA8B8E"}"""
+
+    fun gamepadChangedJson(index: Int, wasAdded: Boolean): String =
+        """{"message":"gamepadChanged","gamepadIndex":$index,"wasAdded":$wasAdded}"""
 }

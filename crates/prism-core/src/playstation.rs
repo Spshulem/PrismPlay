@@ -318,3 +318,38 @@ mod tests {
         assert_eq!(parsed.fec_units, 1);
     }
 }
+
+pub async fn start_video_relay(listen_port: u16) -> Result<String, PlayStationError> {
+    let (ws_url, tx) = crate::ws_relay::spawn_loopback_ws_relay()
+        .await
+        .map_err(|e| PlayStationError::Transport(e.to_string()))?;
+    let udp = UdpSocket::bind(format!("0.0.0.0:{listen_port}"))
+        .await
+        .map_err(|e| PlayStationError::Transport(e.to_string()))?;
+
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65536];
+        let mut cur_frame = 0u16;
+        let mut frame_buf = Vec::<u8>::with_capacity(262_144);
+        while let Ok((n, _)) = udp.recv_from(&mut buf).await {
+            if let Some(hdr) = PsTakionAvHeader::parse(&buf[..n]) {
+                if hdr.is_video {
+                    if hdr.frame_index != cur_frame && !frame_buf.is_empty() {
+                        let _ = tx.send(frame_buf.clone());
+                        frame_buf.clear();
+                    }
+                    cur_frame = hdr.frame_index;
+                    if hdr.unit_index < hdr.source_units && hdr.payload_offset < n {
+                        let slice = &buf[hdr.payload_offset..n];
+                        if !slice.starts_with(&[0, 0, 0, 1]) && !slice.starts_with(&[0, 0, 1]) {
+                            frame_buf.extend_from_slice(&[0, 0, 0, 1]);
+                        }
+                        frame_buf.extend_from_slice(slice);
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(ws_url)
+}

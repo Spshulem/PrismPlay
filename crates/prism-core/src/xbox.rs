@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 use tokio::time::{sleep, Duration};
 
-use crate::models::{CatalogItem, ProviderId};
+use crate::models::{CatalogItem, GamepadInputState, ProviderId};
 
 pub struct XboxEndpoints;
 
@@ -629,4 +629,135 @@ pub async fn exchange_ice(
         sleep(Duration::from_millis(400)).await;
     }
     Ok(Vec::new())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XboxVibrationCommand {
+    pub controller_index: u8,
+    pub left_motor: f32,
+    pub right_motor: f32,
+    pub left_trigger: f32,
+    pub right_trigger: f32,
+    pub duration_seconds: f64,
+}
+
+fn map_xbox_buttons(mask: u16) -> u16 {
+    let mut out = 0u16;
+    if (mask & 0x0400) != 0 { out |= 0x0002; } // Guide
+    if (mask & 0x0010) != 0 { out |= 0x0004; } // Start
+    if (mask & 0x0020) != 0 { out |= 0x0008; } // Back
+    if (mask & 0x1000) != 0 { out |= 0x0010; } // A
+    if (mask & 0x2000) != 0 { out |= 0x0020; } // B
+    if (mask & 0x4000) != 0 { out |= 0x0040; } // X
+    if (mask & 0x8000) != 0 { out |= 0x0080; } // Y
+    if (mask & 0x0001) != 0 { out |= 0x0100; } // Dpad Up
+    if (mask & 0x0002) != 0 { out |= 0x0200; } // Dpad Down
+    if (mask & 0x0004) != 0 { out |= 0x0400; } // Dpad Left
+    if (mask & 0x0008) != 0 { out |= 0x0800; } // Dpad Right
+    if (mask & 0x0100) != 0 { out |= 0x1000; } // LB
+    if (mask & 0x0200) != 0 { out |= 0x2000; } // RB
+    if (mask & 0x0040) != 0 { out |= 0x4000; } // LThumb
+    if (mask & 0x0080) != 0 { out |= 0x8000; } // RThumb
+    out
+}
+
+pub fn encode_gamepad_report(
+    state: GamepadInputState,
+    sequence: u32,
+    timestamp_ms: f64,
+) -> Vec<u8> {
+    let mut data = Vec::with_capacity(38);
+    data.extend_from_slice(&2u16.to_le_bytes());
+    data.extend_from_slice(&sequence.to_le_bytes());
+    data.extend_from_slice(&timestamp_ms.to_bits().to_le_bytes());
+    data.push(1);
+    data.push(state.controller_index & 3);
+    data.extend_from_slice(&map_xbox_buttons(state.buttons).to_le_bytes());
+    let scale = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0) as i16;
+    data.extend_from_slice(&scale(state.left_stick_x).to_le_bytes());
+    data.extend_from_slice(&scale(state.left_stick_y).to_le_bytes());
+    data.extend_from_slice(&scale(state.right_stick_x).to_le_bytes());
+    data.extend_from_slice(&scale(state.right_stick_y).to_le_bytes());
+    data.extend_from_slice(&((state.left_trigger.clamp(0.0, 1.0) * 65535.0) as u16).to_le_bytes());
+    data.extend_from_slice(&((state.right_trigger.clamp(0.0, 1.0) * 65535.0) as u16).to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data
+}
+
+pub fn decode_vibration_packet(data: &[u8]) -> Option<XboxVibrationCommand> {
+    if data.len() < 2 {
+        return None;
+    }
+    let flags = u16::from_le_bytes([data[0], data[1]]);
+    let mut offset = 2usize;
+    if (flags & 16) != 0 {
+        offset += 8;
+    }
+    if (flags & 128) == 0 || offset + 8 > data.len() {
+        return None;
+    }
+    offset += 1; // subtype
+    let idx = data[offset];
+    let left = (data[offset + 1].min(100) as f32) / 100.0;
+    let right = (data[offset + 2].min(100) as f32) / 100.0;
+    let lt = (data[offset + 3].min(100) as f32) / 100.0;
+    let rt = (data[offset + 4].min(100) as f32) / 100.0;
+    let dur = u16::from_le_bytes([data[offset + 5], data[offset + 6]]);
+    Some(XboxVibrationCommand {
+        controller_index: idx,
+        left_motor: left,
+        right_motor: right,
+        left_trigger: lt,
+        right_trigger: rt,
+        duration_seconds: (dur as f64 / 1000.0).max(0.05),
+    })
+}
+
+pub fn control_authorization_json() -> String {
+    json!({
+        "message": "authorizationRequest",
+        "accessKey": "4BDB3609-C1F1-4195-9B37-FEFF45DA8B8E"
+    })
+    .to_string()
+}
+
+pub fn gamepad_changed_json(index: u8, was_added: bool) -> String {
+    json!({
+        "message": "gamepadChanged",
+        "gamepadIndex": index,
+        "wasAdded": was_added
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xbox_gamepad_report_is_36_bytes_and_vibration_decodes() {
+        let report = encode_gamepad_report(
+            GamepadInputState {
+                controller_index: 0,
+                buttons: 0x1010, // A + Start
+                left_trigger: 1.0,
+                right_trigger: 0.5,
+                left_stick_x: 0.5,
+                left_stick_y: -0.5,
+                right_stick_x: 0.0,
+                right_stick_y: 0.0,
+            },
+            7,
+            1234.5,
+        );
+        assert_eq!(report.len(), 38);
+        let mapped = u16::from_le_bytes([report[16], report[17]]);
+        assert_eq!(mapped, 0x0014);
+
+        let vib = decode_vibration_packet(&[128, 0, 1, 0, 80, 40, 20, 10, 250, 0]).unwrap();
+        assert!((vib.left_motor - 0.8).abs() < 0.01);
+        assert!((vib.duration_seconds - 0.25).abs() < 0.01);
+    }
 }

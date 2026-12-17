@@ -16,6 +16,7 @@ import com.spencershulem.prismplay.providers.GfnClient
 import com.spencershulem.prismplay.providers.GfnInputCodec
 import com.spencershulem.prismplay.providers.GfnSdpMunger
 import com.spencershulem.prismplay.providers.XboxClient
+import com.spencershulem.prismplay.providers.XboxInputCodec
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -255,5 +256,22 @@ class PrismPlayCoreTests {
 
         assertEquals("/v5/sessions/cloud/play", XboxClient.sessionPlayPath(isRemote = false))
         assertEquals("/v5/sessions/home/play", XboxClient.sessionPlayPath(isRemote = true))
+
+        val xboxReport = XboxInputCodec.encodeGamepadReport(
+            GamepadInputState(buttons = 0x1010, leftTrigger = 1f, rightTrigger = 0.5f),
+            sequence = 42,
+            timestampMs = 1234.0
+        )
+        assertEquals(38, xboxReport.size)
+        val decodedVib = XboxInputCodec.decodeVibrationPacket(
+            byteArrayOf(128.toByte(), 0, 1, 0, 75, 35, 0, 0, 200.toByte(), 0)
+        )
+        assertNotNull(decodedVib)
+        assertEquals(0.75f, decodedVib!!.leftMotor, 0.01f)
+
+        val seq = GfnInputCodec.encodeTextSequence("/p hi", pressEnterBefore = true, pressEnterAfter = true)
+        assertEquals(14, seq.size)
+        val mousePkt = GfnInputCodec.encodeMouseMove(10, -5, protocolVersion = 3)
+        assertEquals(34, mousePkt.size)
     }
 }

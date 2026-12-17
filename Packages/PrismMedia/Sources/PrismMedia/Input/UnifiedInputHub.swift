@@ -158,10 +158,39 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
         }
     }
 
-    public func injectTextInput(_ text: String) {
+    public func injectTextInput(
+        _ text: String,
+        pressEnterBefore: Bool = false,
+        pressEnterAfter: Bool = false
+    ) {
+        var sequence: [(usage: UInt16, shift: Bool)] = []
+        if pressEnterBefore {
+            sequence.append((40, false))
+        }
         for scalar in text.unicodeScalars {
             guard let mapping = Self.hidMapping(for: scalar) else { continue }
-            injectQuickKey(hidUsageCode: mapping.usage, shift: mapping.shift)
+            sequence.append(mapping)
+        }
+        if pressEnterAfter {
+            sequence.append((40, false))
+        }
+        guard !sequence.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            for key in sequence {
+                guard let self else { return }
+                self.emitKeyboardEvent(KeyboardInputEvent(
+                    hidUsageCode: key.usage,
+                    isDown: true,
+                    shift: key.shift
+                ))
+                try? await Task.sleep(for: .milliseconds(16))
+                self.emitKeyboardEvent(KeyboardInputEvent(
+                    hidUsageCode: key.usage,
+                    isDown: false,
+                    shift: key.shift
+                ))
+                try? await Task.sleep(for: .milliseconds(12))
+            }
         }
     }
 

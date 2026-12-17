@@ -14,6 +14,10 @@ public struct StreamSessionView: View {
     @State private var visionControllerLocked = false
     @State private var showPointerLockBanner = false
     @State private var showQuickMenuOverlay = false
+    #if !os(tvOS)
+    @State private var showVoiceDictationBar = false
+    @State private var dictation = VoiceDictationController()
+    #endif
 
     public init(model: AppViewModel) {
         self.model = model
@@ -195,6 +199,14 @@ public struct StreamSessionView: View {
                         .padding(.bottom, 12)
                 }
                 #endif
+
+                #if !os(tvOS)
+                if showVoiceDictationBar {
+                    voiceDictationStrip
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 12)
+                }
+                #endif
             }
         }
         #if os(iOS)
@@ -267,6 +279,9 @@ public struct StreamSessionView: View {
         .onDisappear {
             model.inputHub.onOverlayToggleChord = nil
             model.inputHub.onPointerLockChanged = nil
+            #if !os(tvOS)
+            dictation.stopAndCommit(commitCurrent: false)
+            #endif
         }
         .task(id: showPointerLockBanner) {
             guard showPointerLockBanner else { return }
@@ -356,6 +371,94 @@ public struct StreamSessionView: View {
         .onAppear {
             softKeyboardFocused = true
         }
+    }
+    #endif
+
+    #if !os(tvOS)
+    private var voiceDictationStrip: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(VoiceChatChannelPrefix.allCases) { prefix in
+                    Button(prefix.label) {
+                        dictation.channelPrefix = prefix
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        dictation.channelPrefix == prefix ? Color.accentColor : Color.white.opacity(0.12),
+                        in: Capsule()
+                    )
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+                Picker("Mode", selection: $dictation.deliveryMode) {
+                    ForEach(VoiceChatDeliveryMode.allCases) { m in
+                        Text(m.rawValue).tag(m)
+                    }
+                }
+                .labelsHidden()
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    dictation.toggleListening { spoken in
+                        let payload = dictation.formattedPayload(for: spoken)
+                        model.inputHub.injectTextInput(
+                            payload.text,
+                            pressEnterBefore: payload.enterBefore,
+                            pressEnterAfter: payload.enterAfter
+                        )
+                    }
+                } label: {
+                    Label(dictation.isListening ? "Listening…" : "Speak", systemImage: dictation.isListening ? "waveform.circle.fill" : "mic.fill")
+                }
+                .prismProminentGlassButton()
+
+                TextField("Speak or type WoW / MMO chat…", text: $dictation.draftText)
+                    .textFieldStyle(.plain)
+                    .foregroundStyle(.white)
+                    .onSubmit {
+                        let payload = dictation.formattedPayload(for: dictation.draftText)
+                        model.inputHub.injectTextInput(
+                            payload.text,
+                            pressEnterBefore: payload.enterBefore,
+                            pressEnterAfter: payload.enterAfter
+                        )
+                        dictation.draftText = ""
+                    }
+
+                Button("Send") {
+                    let payload = dictation.formattedPayload(for: dictation.draftText)
+                    model.inputHub.injectTextInput(
+                        payload.text,
+                        pressEnterBefore: payload.enterBefore,
+                        pressEnterAfter: payload.enterAfter
+                    )
+                    dictation.draftText = ""
+                }
+                .prismSecondaryGlassButton()
+
+                Button {
+                    dictation.stopAndCommit(commitCurrent: false)
+                    showVoiceDictationBar = false
+                    revealControls()
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .prismSecondaryGlassButton()
+            }
+
+            if let err = dictation.errorMessage {
+                Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .foregroundStyle(.white)
+        .prismGlassCard(cornerRadius: 16)
     }
     #endif
 
@@ -529,6 +632,18 @@ public struct StreamSessionView: View {
                 .help("Screen Scaling: \(activeQuality.scalingMode.displayName)")
 
                 #if !os(tvOS)
+                Button {
+                    showVoiceDictationBar.toggle()
+                    if !showVoiceDictationBar {
+                        dictation.stopAndCommit(commitCurrent: false)
+                    }
+                    revealControls()
+                } label: {
+                    Image(systemName: showVoiceDictationBar ? "waveform.circle.fill" : "mic.badge.plus")
+                }
+                .prismSecondaryGlassButton()
+                .help("Voice Dictation to In-Game Chat (WoW / MMO)")
+
                 Button {
                     model.toggleStreamMicrophone()
                     revealControls()

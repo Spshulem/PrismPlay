@@ -1,16 +1,22 @@
 package com.spencershulem.prismplay.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.pm.PackageManager
 import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -25,14 +31,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Gamepad
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,6 +53,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -53,19 +64,28 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import com.spencershulem.prismplay.core.CatalogItem
+import com.spencershulem.prismplay.core.ProviderId
 import com.spencershulem.prismplay.core.StreamQualityConfig
+import com.spencershulem.prismplay.core.StreamResolution
+import com.spencershulem.prismplay.core.StreamVideoCodec
 import com.spencershulem.prismplay.providers.GfnInputCodec
 import com.spencershulem.prismplay.providers.GfnSdpMunger
 import com.spencershulem.prismplay.providers.GfnSessionAllocation
 import com.spencershulem.prismplay.providers.XboxActiveSession
+import com.spencershulem.prismplay.providers.XboxInputCodec
+import com.spencershulem.prismplay.streaming.DirectVideoDecoder
 import com.spencershulem.prismplay.streaming.GamepadButtonBits
 import com.spencershulem.prismplay.streaming.GamepadInputHub
+import com.spencershulem.prismplay.streaming.VoiceDictationHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -85,22 +105,69 @@ fun StreamSessionScreen(
     showTelemetryHud: Boolean = true,
     onToggleVirtualGamepad: () -> Unit = {},
     onToggleTelemetryHud: () -> Unit = {},
+    onApplySafeProfile: () -> Unit = {},
     onXboxExchangeSdp: (String) -> String = { error("Xbox SDP bridge unavailable") },
     onXboxExchangeIce: (String) -> String = { "[]" },
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val gamepad by inputHub.state.collectAsState()
     val controllerName by inputHub.controllerName.collectAsState()
     var sweepX by remember { mutableFloatStateOf(0f) }
     var measuredFps by remember { mutableIntStateOf(0) }
     var liveStatsDims by remember { mutableStateOf("") }
+    var networkRttMs by remember { mutableIntStateOf(0) }
+    var networkLossPct by remember { mutableFloatStateOf(0f) }
     var bridgeStatus by remember(gfnSession?.sessionId, xboxSession?.sessionUrl) { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var showQuickMenu by remember { mutableStateOf(false) }
+    var showDictationBar by remember { mutableStateOf(false) }
+    var dictationText by remember { mutableStateOf("") }
+    var chatPrefix by remember { mutableStateOf("") }
+    var mmoChatMode by remember { mutableStateOf(true) }
+    var isDictating by remember { mutableStateOf(false) }
     var lastChordMs by remember { mutableStateOf(0L) }
+
     val signalingUrl = gfnSession?.signalingUrl?.takeIf { !selfTestMode && it.isNotBlank() }
     val hasWebRtcPlayer = !selfTestMode && (signalingUrl != null || xboxSession != null)
+    val isDirectNativeVideo = !selfTestMode && (item?.providerId == ProviderId.MOONLIGHT || item?.providerId == ProviderId.PLAYSTATION_REMOTE)
     val sessionKey = gfnSession?.sessionId ?: xboxSession?.sessionUrl ?: ""
+
+    fun sendDictatedChat(raw: String) {
+        val cleaned = raw.trim()
+        val view = webViewRef ?: return
+        if (cleaned.isEmpty()) return
+        val full = "$chatPrefix$cleaned"
+        val pkts = GfnInputCodec.encodeTextSequence(full, pressEnterBefore = mmoChatMode, pressEnterAfter = true)
+        scope.launch {
+            for (pkt in pkts) {
+                val b64 = Base64.encodeToString(pkt, Base64.NO_WRAP)
+                view.evaluateJavascript("window.PrismSendInputBytes && window.PrismSendInputBytes('$b64')", null)
+                delay(14L)
+            }
+        }
+        dictationText = ""
+    }
+
+    val dictationHelper = remember(context) {
+        VoiceDictationHelper(
+            context = context,
+            onListeningChanged = { isDictating = it },
+            onPartialText = { dictationText = it },
+            onFinalText = {
+                dictationText = it
+                sendDictatedChat(it)
+            },
+            onErrorText = { err -> bridgeStatus = err }
+        )
+    }
+    DisposableEffect(Unit) {
+        onDispose { dictationHelper.destroy() }
+    }
+    val audioPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) dictationHelper.startListening() else bridgeStatus = "Microphone permission needed for dictation."
+    }
 
     val menuChordMask1 = GamepadButtonBits.LEFT_SHOULDER or GamepadButtonBits.RIGHT_SHOULDER or GamepadButtonBits.START
     val menuChordMask2 = GamepadButtonBits.BACK or GamepadButtonBits.START
@@ -141,14 +208,16 @@ fun StreamSessionScreen(
             while (isActive) {
                 val st = inputHub.state.value
                 if (xboxSession != null) {
+                    val pkt = XboxInputCodec.encodeGamepadReport(st, sequence = seq++)
+                    val b64 = Base64.encodeToString(pkt, Base64.NO_WRAP)
                     view.evaluateJavascript(
-                        "window.PrismSendXboxGamepad && window.PrismSendXboxGamepad(${st.buttons},${st.leftTrigger},${st.rightTrigger},${st.leftStickX},${st.leftStickY},${st.rightStickX},${st.rightStickY})",
+                        "window.PrismSendXboxBinary && window.PrismSendXboxBinary('$b64')",
                         null
                     )
                 } else {
                     val encoded = GfnInputCodec.encodeGamepad(st, sequence = seq++)
                     val b64 = Base64.encodeToString(encoded, Base64.NO_WRAP)
-                    view.evaluateJavascript("window.PrismSendGamepadBytes && window.PrismSendGamepadBytes('$b64')", null)
+                    view.evaluateJavascript("window.PrismSendInputBytes && window.PrismSendInputBytes('$b64')", null)
                 }
                 delay(16L)
             }
@@ -193,7 +262,13 @@ fun StreamSessionScreen(
                         )
                     ).toString()
                 } else {
-                    JsonObject(mapOf("objectFit" to JsonPrimitive("contain"))).toString()
+                    JsonObject(
+                        mapOf(
+                            "objectFit" to JsonPrimitive("contain"),
+                            "authJson" to JsonPrimitive(XboxInputCodec.controlAuthorizationJson()),
+                            "gamepadAddedJson" to JsonPrimitive(XboxInputCodec.gamepadChangedJson(0, true))
+                        )
+                    ).toString()
                 }
             }
 
@@ -219,10 +294,21 @@ fun StreamSessionScreen(
                             }
 
                             @JavascriptInterface
-                            fun onStats(fps: Int, vw: Int, vh: Int) {
+                            fun onStats(fps: Int, vw: Int, vh: Int, rttMs: Int, lossPct: Float) {
                                 mainHandler.post {
                                     measuredFps = fps
                                     if (vw > 0 && vh > 0) liveStatsDims = "${vw}x${vh}"
+                                    networkRttMs = rttMs
+                                    networkLossPct = lossPct
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onXboxVibration(b64: String) {
+                                val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
+                                val cmd = XboxInputCodec.decodeVibrationPacket(bytes)
+                                if (cmd != null && quality.enableHaptics && (cmd.leftMotor > 0.05f || cmd.rightMotor > 0.05f)) {
+                                    mainHandler.post { inputHub.pulseRumble(cmd.durationMs) }
                                 }
                             }
 
@@ -276,6 +362,39 @@ fun StreamSessionScreen(
                         }
                         loadUrl("file:///android_asset/webrtc_player.html")
                         webViewRef = this
+                    }
+                }
+            )
+        } else if (isDirectNativeVideo) {
+            val (w, h) = quality.effectiveDimensions()
+            val mime = if (quality.videoCodec == StreamVideoCodec.H264) "video/avc" else "video/hevc"
+            val udpPort = if (item.providerId == ProviderId.MOONLIGHT) 47998 else 9296
+            val decoder = remember(item.id, mime) {
+                DirectVideoDecoder(
+                    mimeType = mime,
+                    width = w,
+                    height = h,
+                    udpPort = udpPort,
+                    onStatus = { bridgeStatus = it },
+                    onFrameDecoded = { measuredFps = it }
+                )
+            }
+            DisposableEffect(decoder) {
+                onDispose { decoder.stop() }
+            }
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                decoder.start(holder.surface, scope)
+                            }
+                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                decoder.stop()
+                            }
+                        })
                     }
                 }
             )
@@ -337,11 +456,24 @@ fun StreamSessionScreen(
                         Text(
                             listOfNotNull(
                                 "${quality.resolution.label} · ${quality.videoCodec.name} · ${quality.clampedBitrateMbps()} Mbps",
+                                if (networkRttMs > 0 || networkLossPct > 0f) {
+                                    val netLabel = when {
+                                        networkLossPct > 1.5f || networkRttMs > 85 -> "Net: Poor"
+                                        networkLossPct > 0.4f || networkRttMs > 45 -> "Net: Fair"
+                                        else -> "Net: Good"
+                                    }
+                                    "$netLabel (${networkRttMs}ms)"
+                                } else null,
                                 statusSuffix
                             ).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF94A3B8)
                         )
+                        if ((networkLossPct > 1.5f || networkRttMs > 85) && quality.resolution != StreamResolution.P1080) {
+                            OutlinedButton(onClick = onApplySafeProfile) {
+                                Text("Switch to 1080p 60Hz SDR", color = Color(0xFFFBBF24))
+                            }
+                        }
                     }
                 }
             } else {
@@ -349,6 +481,11 @@ fun StreamSessionScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!selfTestMode) {
+                    OutlinedButton(onClick = { showDictationBar = !showDictationBar }) {
+                        Icon(Icons.Default.Mic, contentDescription = "Dictate Chat", tint = Color.White)
+                    }
+                }
                 OutlinedButton(onClick = { showQuickMenu = !showQuickMenu }) {
                     Text("Menu", color = Color.White)
                 }
@@ -407,6 +544,55 @@ fun StreamSessionScreen(
                                 onClick = onClose,
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
                             ) { Text("Disconnect") }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showDictationBar) {
+            Surface(
+                color = Color(0xEB0F172A),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                    .align(Alignment.BottomCenter)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        listOf("" to "Direct", "/p " to "/p", "/g " to "/g", "/s " to "/s").forEach { (prefix, label) ->
+                            OutlinedButton(onClick = { chatPrefix = prefix }, enabled = chatPrefix != prefix) {
+                                Text(label, color = Color.White)
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(checked = mmoChatMode, onCheckedChange = { mmoChatMode = it })
+                            Text(" MMO Enter", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = {
+                            if (isDictating) {
+                                dictationHelper.stopListening()
+                            } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                dictationHelper.startListening()
+                            } else {
+                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }) {
+                            Icon(Icons.Default.Mic, contentDescription = null)
+                            Text(if (isDictating) " Stop" else " Speak")
+                        }
+                        OutlinedTextField(
+                            value = dictationText,
+                            onValueChange = { dictationText = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = { Text("Speak or type chat...") }
+                        )
+                        Button(onClick = { sendDictatedChat(dictationText) }) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send Chat")
                         }
                     }
                 }

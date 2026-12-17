@@ -22,9 +22,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Login
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
@@ -152,7 +152,7 @@ fun ProviderDetailScreen(
                         }
                         if (provider.supportsWebOAuth && !isSignedIn) {
                             Button(onClick = onSignInOAuth) {
-                                Icon(Icons.Default.Login, contentDescription = null)
+                                Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
                                 Text("Sign In")
                             }
@@ -164,7 +164,7 @@ fun ProviderDetailScreen(
                         }
                         if (isSignedIn) {
                             OutlinedButton(onClick = onSignOut) {
-                                Icon(Icons.Default.Logout, contentDescription = null)
+                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
                             }
                         }
                     }

@@ -66,6 +66,7 @@ fun PrismPlayRoot(viewModel: PrismPlayViewModel) {
             showTelemetryHud = state.showTelemetryHud,
             onToggleVirtualGamepad = { viewModel.toggleVirtualGamepad() },
             onToggleTelemetryHud = { viewModel.toggleTelemetryHud() },
+            onApplySafeProfile = { viewModel.applySafeProfile() },
             onXboxExchangeSdp = { offerSdp -> viewModel.xboxExchangeSdpBlocking(offerSdp) },
             onXboxExchangeIce = { candidatesJson -> viewModel.xboxExchangeIceBlocking(candidatesJson) },
             onClose = { viewModel.closeStream() }

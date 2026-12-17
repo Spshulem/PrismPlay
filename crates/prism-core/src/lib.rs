@@ -5,4 +5,5 @@ pub mod moonlight;
 pub mod network;
 pub mod playstation;
 pub mod storage;
+pub mod ws_relay;
 pub mod xbox;

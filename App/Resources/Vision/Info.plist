@@ -28,7 +28,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>9</string>
+	<string>10</string>
 	<key>GCSupportedGameControllers</key>
 	<array>
 		<dict>
@@ -55,7 +55,9 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>PrismPlay discovers local consoles and game streaming hosts on your home network.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>PrismPlay optionally supports microphone audio for WebRTC in-game voice chat during streaming sessions.</string>
+	<string>PrismPlay optionally supports microphone audio for WebRTC in-game voice chat and speech dictation during streaming sessions.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>PrismPlay uses on-device speech recognition when you tap Voice Dictation to type spoken messages into in-game chat.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -10,6 +10,7 @@ import java.util.UUID
 class LocalStore(context: Context) {
     private val prefs = context.getSharedPreferences("prismplay_store_v1", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
+    private val prettyJson = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
     fun deviceId(): String {
         val existing = prefs.getString("device_id", null)
@@ -99,7 +100,7 @@ class LocalStore(context: Context) {
             hosts = loadHosts(),
             gameProfiles = loadGameProfiles()
         )
-        return Json { ignoreUnknownKeys = true; prettyPrint = true }.encodeToString(bundle)
+        return prettyJson.encodeToString(bundle)
     }
 
     fun importSyncBundleJson(raw: String): Int {

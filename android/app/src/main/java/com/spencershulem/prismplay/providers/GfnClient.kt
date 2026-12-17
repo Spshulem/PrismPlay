@@ -752,4 +752,130 @@ object GfnInputCodec {
         buf.putLong(offset + 30, timestampUs)
         return buf.array()
     }
+
+    fun windowsKeyMapping(hid: Int): Pair<Int, Int> {
+        if (hid in 0x04..0x1D) {
+            val scans = intArrayOf(
+                0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+                0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C
+            )
+            return (0x41 + (hid - 0x04)) to scans[hid - 0x04]
+        }
+        if (hid in 0x1E..0x26) return (0x31 + (hid - 0x1E)) to (0x02 + (hid - 0x1E))
+        return when (hid) {
+            0x27 -> 0x30 to 0x0B
+            0x28 -> 0x0D to 0x1C
+            0x29 -> 0x1B to 0x01
+            0x2A -> 0x08 to 0x0E
+            0x2B -> 0x09 to 0x0F
+            0x2C -> 0x20 to 0x39
+            0x2D -> 0xBD to 0x0C
+            0x2E -> 0xBB to 0x0D
+            0x2F -> 0xDB to 0x1A
+            0x30 -> 0xDD to 0x1B
+            0x31 -> 0xDC to 0x2B
+            0x33 -> 0xBA to 0x27
+            0x34 -> 0xDE to 0x28
+            0x35 -> 0xC0 to 0x29
+            0x36 -> 0xBC to 0x33
+            0x37 -> 0xBE to 0x34
+            0x38 -> 0xBF to 0x35
+            0x4F -> 0x27 to 0x4D
+            0x50 -> 0x25 to 0x4B
+            0x51 -> 0x28 to 0x50
+            0x52 -> 0x26 to 0x48
+            0xE0 -> 0xA2 to 0x1D
+            0xE1 -> 0xA0 to 0x2A
+            0xE2 -> 0xA4 to 0x38
+            else -> hid to hid
+        }
+    }
+
+    fun encodeMouseMove(dx: Short, dy: Short, protocolVersion: Int = 3, timestampUs: Long = System.nanoTime() / 1000L): ByteArray {
+        val payloadSize = 22
+        val offset = if (protocolVersion >= 3) 12 else 0
+        val buf = ByteBuffer.allocate(offset + payloadSize)
+        if (protocolVersion >= 3) {
+            buf.order(ByteOrder.BIG_ENDIAN)
+            buf.put(0x23)
+            buf.putLong(timestampUs)
+            buf.put(0x21)
+            buf.putShort(payloadSize.toShort())
+        }
+        buf.order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(offset, 7)
+        buf.order(ByteOrder.BIG_ENDIAN)
+        buf.putShort(offset + 4, dx)
+        buf.putShort(offset + 6, dy)
+        buf.putLong(offset + 14, timestampUs)
+        return buf.array()
+    }
+
+    fun encodeKeyboard(hid: Int, isDown: Boolean, modifiers: Int = 0, protocolVersion: Int = 3, timestampUs: Long = System.nanoTime() / 1000L): ByteArray {
+        val offset = if (protocolVersion >= 3) 10 else 0
+        val buf = ByteBuffer.allocate(offset + 18)
+        if (protocolVersion >= 3) {
+            buf.order(ByteOrder.BIG_ENDIAN)
+            buf.put(0x23)
+            buf.putLong(timestampUs)
+            buf.put(0x22)
+        }
+        val (vk, scancode) = windowsKeyMapping(hid)
+        buf.order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(offset, if (isDown) 3 else 4)
+        buf.order(ByteOrder.BIG_ENDIAN)
+        buf.putShort(offset + 4, vk.toShort())
+        buf.putShort(offset + 6, modifiers.toShort())
+        buf.putShort(offset + 8, scancode.toShort())
+        buf.putLong(offset + 10, timestampUs)
+        return buf.array()
+    }
+
+    fun hidForChar(ch: Char): Pair<Int, Int>? = when (ch) {
+        in 'a'..'z' -> (4 + (ch.code - 'a'.code)) to 0
+        in 'A'..'Z' -> (4 + (ch.code - 'A'.code)) to 1
+        in '1'..'9' -> (30 + (ch.code - '1'.code)) to 0
+        '0' -> 39 to 0
+        '\n', '\r' -> 40 to 0
+        '\t' -> 43 to 0
+        ' ' -> 44 to 0
+        '-' -> 45 to 0
+        '_' -> 45 to 1
+        '=' -> 46 to 0
+        '+' -> 46 to 1
+        '[' -> 47 to 0
+        ']' -> 48 to 0
+        '\\' -> 49 to 0
+        ';' -> 51 to 0
+        ':' -> 51 to 1
+        '\'' -> 52 to 0
+        '"' -> 52 to 1
+        ',' -> 54 to 0
+        '.' -> 55 to 0
+        '/' -> 56 to 0
+        '?' -> 56 to 1
+        '!' -> 30 to 1
+        '@' -> 31 to 1
+        else -> null
+    }
+
+    fun encodeTextSequence(
+        text: String,
+        pressEnterBefore: Boolean = true,
+        pressEnterAfter: Boolean = true,
+        protocolVersion: Int = 3,
+        startTimestampUs: Long = System.nanoTime() / 1000L
+    ): List<ByteArray> {
+        val keys = mutableListOf<Pair<Int, Int>>()
+        if (pressEnterBefore) keys += 0x28 to 0
+        for (ch in text) hidForChar(ch)?.let { keys += it }
+        if (pressEnterAfter) keys += 0x28 to 0
+        val out = ArrayList<ByteArray>(keys.size * 2)
+        keys.forEachIndexed { idx, (hid, mods) ->
+            val tDown = startTimestampUs + idx * 32_000L
+            out += encodeKeyboard(hid, isDown = true, modifiers = mods, protocolVersion = protocolVersion, timestampUs = tDown)
+            out += encodeKeyboard(hid, isDown = false, modifiers = mods, protocolVersion = protocolVersion, timestampUs = tDown + 16_000L)
+        }
+        return out
+    }
 }

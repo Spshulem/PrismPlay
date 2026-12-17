@@ -23,12 +23,29 @@ echo "Downloading: $ASSET_URL"
 curl -fL "$ASSET_URL" -o "$APPIMAGE_PATH"
 chmod +x "$APPIMAGE_PATH"
 
+ICON_DIR="$HOME/.local/share/icons/hicolor/512x512/apps"
+ICON_PATH="$ICON_DIR/prismplay.png"
+mkdir -p "$ICON_DIR" "$DESKTOP_DIR"
+if [ -f "$SCRIPT_DIR/../docs/assets/icon.png" ]; then
+    cp -f "$SCRIPT_DIR/../docs/assets/icon.png" "$ICON_PATH"
+else
+    curl -fsSL "https://raw.githubusercontent.com/Spshulem/PrismPlay/main/docs/assets/icon.png" -o "$ICON_PATH" || true
+fi
+
+if [ -d "$HOME/.local/share/Steam/userdata" ] && [ -f "$ICON_PATH" ]; then
+    for grid_dir in "$HOME"/.local/share/Steam/userdata/*/config/grid; do
+        [ -d "$(dirname "$grid_dir")" ] || continue
+        mkdir -p "$grid_dir"
+        cp -f "$ICON_PATH" "$grid_dir/prismplay_icon.png"
+    done
+fi
+
 cat > "$DESKTOP_DIR/prismplay.desktop" <<EOF
 [Desktop Entry]
 Name=PrismPlay
 Comment=Unified Cloud & Remote Game Streaming Client (5K / 120Hz / HDR10)
 Exec="$APPIMAGE_PATH" --fullscreen --steam-deck --enable-features=VaapiVideoDecodeLinuxGL,VaapiVideoDecoder,Vulkan,UseOzonePlatform --ozone-platform-hint=auto %U
-Icon=applications-games
+Icon=prismplay
 Terminal=false
 Type=Application
 Categories=Game;Network;

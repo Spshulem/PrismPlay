@@ -245,4 +245,28 @@ struct PrismMediaTests {
         #expect(second.frameLength == 480)
         player.stop()
     }
+
+    @Test("UnifiedInputHub injects ordered Enter-wrapped text dictation keystrokes")
+    @MainActor
+    func unifiedInputHubOrderedTextInjection() async throws {
+        let hub = UnifiedInputHub()
+        final class Collector: @unchecked Sendable {
+            var events: [KeyboardInputEvent] = []
+        }
+        let collector = Collector()
+        let token = hub.addKeyboardHandler { ev in
+            collector.events.append(ev)
+        }
+        defer { hub.removeKeyboardHandler(token) }
+
+        hub.injectTextInput("/p hi", pressEnterBefore: true, pressEnterAfter: true)
+        try await Task.sleep(for: .milliseconds(260))
+
+        // 7 keys (Enter + / p space h i + Enter) = 14 down/up events in order
+        #expect(collector.events.count == 14)
+        #expect(collector.events.first?.hidUsageCode == 40)
+        #expect(collector.events.first?.isDown == true)
+        #expect(collector.events.last?.hidUsageCode == 40)
+        #expect(collector.events.last?.isDown == false)
+    }
 }

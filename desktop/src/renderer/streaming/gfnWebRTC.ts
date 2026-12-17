@@ -343,6 +343,52 @@ export class GfnWebRTCSession {
     }, 1000);
   }
 
+  public sendMouseEvent(event: Record<string, unknown>): void {
+    const ch = this.inputChannel;
+    if (!ch || ch.readyState !== 'open' || !window.prism) return;
+    void window.prism
+      .rpc<{ bytes: number[] }>('gfn_encode_mouse', {
+        protocolVersion: this.protocolVersion,
+        event
+      })
+      .then(({ bytes }) => {
+        if (ch.readyState === 'open') ch.send(new Uint8Array(bytes));
+      });
+  }
+
+  public sendKeyboardEvent(keyCode: number, isDown: boolean, modifiers: number): void {
+    const ch = this.inputChannel;
+    if (!ch || ch.readyState !== 'open' || !window.prism) return;
+    void window.prism
+      .rpc<{ bytes: number[] }>('gfn_encode_keyboard', {
+        protocolVersion: this.protocolVersion,
+        event: { keyCode, isDown, modifiers }
+      })
+      .then(({ bytes }) => {
+        if (ch.readyState === 'open') ch.send(new Uint8Array(bytes));
+      });
+  }
+
+  public async sendTextToChat(
+    text: string,
+    pressEnterBefore: boolean,
+    pressEnterAfter: boolean
+  ): Promise<void> {
+    const ch = this.inputChannel;
+    if (!ch || ch.readyState !== 'open' || !window.prism) return;
+    const { packets } = await window.prism.rpc<{ packets: number[][] }>('gfn_encode_text', {
+      text,
+      pressEnterBefore,
+      pressEnterAfter,
+      protocolVersion: this.protocolVersion
+    });
+    for (const pkt of packets) {
+      if (ch.readyState !== 'open') break;
+      ch.send(new Uint8Array(pkt));
+      await new Promise((r) => setTimeout(r, 14));
+    }
+  }
+
   private sendPeerMsg(payload: Record<string, unknown>): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ackCounter += 1;

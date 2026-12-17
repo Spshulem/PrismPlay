@@ -669,6 +669,16 @@ export const App: React.FC = () => {
               order[(order.indexOf(state.quality.scalingMode) + 1) % order.length];
             updateQuality({ ...state.quality, scalingMode: next });
           }}
+          onApplySafeProfile={() => {
+            updateQuality({
+              ...state.quality,
+              resolution: 'p1080',
+              targetFps: 60,
+              videoCodec: 'h264',
+              preferHdr10: false,
+              bitrateMbps: 25
+            });
+          }}
           onClose={() => {
             setActiveStreamItem(null);
             setSelfTestActive(false);

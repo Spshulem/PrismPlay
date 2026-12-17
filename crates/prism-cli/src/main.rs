@@ -8,25 +8,31 @@ use prism_core::gfn::cloudmatch::{
     allocate_session, claim_session, fetch_server_info, poll_session, stop_session,
     GfnSessionAllocation,
 };
-use prism_core::gfn::input::encode_gamepad;
+use prism_core::gfn::input::{
+    encode_gamepad, encode_keyboard_event, encode_mouse_event, encode_text_to_key_events,
+};
 use prism_core::gfn::sdp::{inject_bitrate_kbps, normalize_remote_offer, prefer_codec};
 use prism_core::gfn::GFNEndpoints;
 use prism_core::models::{
-    CatalogItem, GameProfileOverride, GamepadInputState, ManualHostEntry, PrismSyncBundle,
-    ProviderDescriptor, StreamQualityConfig, StreamVideoCodec,
+    CatalogItem, GameProfileOverride, GamepadInputState, KeyboardInputEvent, ManualHostEntry,
+    MouseInputEvent, PrismSyncBundle, ProviderDescriptor, StreamQualityConfig, StreamVideoCodec,
 };
 use prism_core::moonlight::{
-    encode_gamepad as encode_moonlight_gamepad, launch_app as moonlight_launch_app,
+    encode_gamepad as encode_moonlight_gamepad, encode_keyboard as encode_moonlight_keyboard,
+    encode_mouse as encode_moonlight_mouse, launch_app as moonlight_launch_app,
+    start_video_relay as moonlight_start_video_relay,
 };
 use prism_core::network::{discover_ps_consoles, query_moonlight_host, send_ps_wakeup, send_wol};
 use prism_core::playstation::{
     encode_dualsense_input, probe_console_session as ps_probe_console,
+    start_video_relay as ps_start_video_relay,
 };
 use prism_core::storage::LocalStore;
 use prism_core::xbox::{
-    acquire_streaming_context, exchange_ice, exchange_sdp, fetch_cloud_catalog, fetch_consoles,
-    poll_device_code_sign_in, poll_session_provisioned, start_device_code_sign_in, start_session,
-    XboxOffering,
+    acquire_streaming_context, control_authorization_json, decode_vibration_packet,
+    encode_gamepad_report, exchange_ice, exchange_sdp, fetch_cloud_catalog, fetch_consoles,
+    gamepad_changed_json, poll_device_code_sign_in, poll_session_provisioned,
+    start_device_code_sign_in, start_session, XboxOffering,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -384,6 +390,52 @@ async fn handle_rpc(
             let bytes = encode_gamepad(input, seq, ver, ts);
             Ok(json!({ "bytes": bytes }))
         }
+        "gfn_encode_mouse" => {
+            let event: MouseInputEvent =
+                serde_json::from_value(params.get("event").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let ver = params.get("protocolVersion").and_then(|v| v.as_u64()).unwrap_or(3) as u16;
+            let ts = (chrono::Utc::now().timestamp_micros()).max(0) as u64;
+            Ok(json!({ "bytes": encode_mouse_event(event, ver, ts) }))
+        }
+        "gfn_encode_keyboard" => {
+            let event: KeyboardInputEvent =
+                serde_json::from_value(params.get("event").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let ver = params.get("protocolVersion").and_then(|v| v.as_u64()).unwrap_or(3) as u16;
+            let ts = (chrono::Utc::now().timestamp_micros()).max(0) as u64;
+            Ok(json!({ "bytes": encode_keyboard_event(event, ver, ts) }))
+        }
+        "gfn_encode_text" => {
+            let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let enter_before = params.get("pressEnterBefore").and_then(|v| v.as_bool()).unwrap_or(false);
+            let enter_after = params.get("pressEnterAfter").and_then(|v| v.as_bool()).unwrap_or(true);
+            let ver = params.get("protocolVersion").and_then(|v| v.as_u64()).unwrap_or(3) as u16;
+            let ts = (chrono::Utc::now().timestamp_micros()).max(0) as u64;
+            let packets = encode_text_to_key_events(text, enter_before, enter_after, ver, ts);
+            Ok(json!({ "packets": packets }))
+        }
+        "xbox_encode_gamepad" => {
+            let input: GamepadInputState =
+                serde_json::from_value(params.get("state").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let seq = params.get("sequence").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let ts = params.get("timestampMs").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            Ok(json!({ "bytes": encode_gamepad_report(input, seq, ts) }))
+        }
+        "xbox_decode_vibration" => {
+            let bytes: Vec<u8> =
+                serde_json::from_value(params.get("bytes").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            Ok(json!({ "command": decode_vibration_packet(&bytes) }))
+        }
+        "xbox_control_messages" => {
+            let idx = params.get("controllerIndex").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+            Ok(json!({
+                "authJson": control_authorization_json(),
+                "gamepadAddedJson": gamepad_changed_json(idx, true)
+            }))
+        }
         "xbox_start_device_code" => {
             let prompt = start_device_code_sign_in(client)
                 .await
@@ -544,6 +596,32 @@ async fn handle_rpc(
                 serde_json::from_value(params.get("state").cloned().unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())?;
             Ok(json!({ "bytes": encode_moonlight_gamepad(input) }))
+        }
+        "moonlight_encode_mouse" => {
+            let event: MouseInputEvent =
+                serde_json::from_value(params.get("event").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            Ok(json!({ "bytes": encode_moonlight_mouse(event) }))
+        }
+        "moonlight_encode_keyboard" => {
+            let event: KeyboardInputEvent =
+                serde_json::from_value(params.get("event").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            Ok(json!({ "bytes": encode_moonlight_keyboard(event) }))
+        }
+        "moonlight_start_video_relay" => {
+            let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+            let ws_url = moonlight_start_video_relay(port)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "wsUrl": ws_url }))
+        }
+        "ps_start_video_relay" => {
+            let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+            let ws_url = ps_start_video_relay(port)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "wsUrl": ws_url }))
         }
         "ps_encode_dualsense" => {
             let input: GamepadInputState =

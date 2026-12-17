@@ -131,3 +131,59 @@ export function splitGfnCatalog(items: CatalogItem[]): {
   );
   return { recentlyPlayed, library, browse };
 }
+
+export function classifyNetworkHealth(
+  rttMs: number,
+  packetLossPercent: number
+): { label: 'Good' | 'Fair' | 'Poor'; suggestSafeFallback: boolean } {
+  if (packetLossPercent > 1.5 || rttMs > 85) {
+    return { label: 'Poor', suggestSafeFallback: true };
+  }
+  if (packetLossPercent > 0.4 || rttMs > 45) {
+    return { label: 'Fair', suggestSafeFallback: false };
+  }
+  return { label: 'Good', suggestSafeFallback: false };
+}
+
+export function domCodeToHidUsage(code: string): number | null {
+  if (code.startsWith('Key') && code.length === 4) {
+    const ch = code.charCodeAt(3);
+    if (ch >= 65 && ch <= 90) return 0x04 + (ch - 65);
+  }
+  if (code.startsWith('Digit') && code.length === 6) {
+    const d = code.charCodeAt(5);
+    if (d === 48) return 0x27;
+    if (d >= 49 && d <= 57) return 0x1e + (d - 49);
+  }
+  const map: Record<string, number> = {
+    Enter: 0x28,
+    Escape: 0x29,
+    Backspace: 0x2a,
+    Tab: 0x2b,
+    Space: 0x2c,
+    Minus: 0x2d,
+    Equal: 0x2e,
+    BracketLeft: 0x2f,
+    BracketRight: 0x30,
+    Backslash: 0x31,
+    Semicolon: 0x33,
+    Quote: 0x34,
+    Backquote: 0x35,
+    Comma: 0x36,
+    Period: 0x37,
+    Slash: 0x38,
+    ArrowRight: 0x4f,
+    ArrowLeft: 0x50,
+    ArrowDown: 0x51,
+    ArrowUp: 0x52,
+    ControlLeft: 0xe0,
+    ShiftLeft: 0xe1,
+    AltLeft: 0xe2,
+    MetaLeft: 0xe3,
+    ControlRight: 0xe4,
+    ShiftRight: 0xe5,
+    AltRight: 0xe6,
+    MetaRight: 0xe7
+  };
+  return map[code] ?? null;
+}

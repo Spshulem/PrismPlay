@@ -285,3 +285,32 @@ mod tests {
         assert_eq!(parsed.payload_offset, 12);
     }
 }
+
+pub async fn start_video_relay(listen_port: u16) -> Result<String, MoonlightError> {
+    let (ws_url, tx) = crate::ws_relay::spawn_loopback_ws_relay()
+        .await
+        .map_err(|e| MoonlightError::Io(e.to_string()))?;
+    let udp = tokio::net::UdpSocket::bind(format!("0.0.0.0:{listen_port}"))
+        .await
+        .map_err(|e| MoonlightError::Io(e.to_string()))?;
+
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65536];
+        let mut frame_buf = Vec::<u8>::with_capacity(262_144);
+        while let Ok((n, _)) = udp.recv_from(&mut buf).await {
+            if let Some(pkt) = parse_rtp_video_packet(&buf[..n]) {
+                let payload = &buf[pkt.payload_offset..n];
+                if !payload.starts_with(&[0, 0, 0, 1]) && !payload.starts_with(&[0, 0, 1]) {
+                    frame_buf.extend_from_slice(&[0, 0, 0, 1]);
+                }
+                frame_buf.extend_from_slice(payload);
+                if pkt.marker && !frame_buf.is_empty() {
+                    let _ = tx.send(frame_buf.clone());
+                    frame_buf.clear();
+                }
+            }
+        }
+    });
+
+    Ok(ws_url)
+}

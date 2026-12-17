@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PrismPlay — Open-Source 5K / 120Hz / HDR10 Game Streaming</title>
+    <style>
+      :root {
+        --bg: #070b12;
+        --panel: rgba(255, 255, 255, 0.06);
+        --border: rgba(255, 255, 255, 0.14);
+        --accent: #38bdf8;
+        --green: #34d399;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", Inter, system-ui, sans-serif;
+        color: var(--text);
+        background: radial-gradient(circle at 20% 0%, #102446 0%, var(--bg) 55%);
+        line-height: 1.55;
+      }
+      .wrap { max-width: 1080px; margin: 0 auto; padding: 48px 24px 80px; }
+      .hero {
+        display: flex; flex-direction: column; align-items: center; text-align: center; gap: 18px;
+        padding: 36px 24px; border-radius: 28px;
+        background: var(--panel); border: 1px solid var(--border); backdrop-filter: blur(24px);
+      }
+      .hero img { width: 92px; height: 92px; border-radius: 22px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
+      h1 { font-size: clamp(32px, 5vw, 52px); margin: 0; letter-spacing: -0.02em; }
+      .lead { max-width: 700px; color: var(--muted); font-size: 17px; margin: 0; }
+      .cta-row { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-top: 8px; }
+      .btn {
+        display: inline-flex; align-items: center; gap: 8px; padding: 12px 20px; border-radius: 999px;
+        text-decoration: none; font-weight: 600; font-size: 14.5px; color: var(--text);
+        background: rgba(255,255,255,0.09); border: 1px solid var(--border);
+      }
+      .btn.primary { background: linear-gradient(135deg, #0284c7, #2563eb); border-color: transparent; }
+      .grid {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 28px;
+      }
+      .card {
+        padding: 20px; border-radius: 20px; background: var(--panel); border: 1px solid var(--border);
+      }
+      .card h3 { margin: 0 0 6px; font-size: 17px; }
+      .card p { margin: 0; font-size: 13.5px; color: var(--muted); }
+      code {
+        display: block; margin-top: 12px; padding: 12px 14px; border-radius: 12px;
+        background: rgba(0,0,0,0.45); color: #7dd3fc; font-size: 12.5px; overflow-x: auto;
+      }
+      footer { text-align: center; margin-top: 48px; color: var(--muted); font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <section class="hero">
+        <img src="assets/icon.png" alt="PrismPlay icon" />
+        <h1>PrismPlay</h1>
+        <p class="lead">
+          100% Free, MIT Open-Source Cloud &amp; Remote Game Streaming up to <strong>5K · 120Hz · 10-bit HDR10</strong> across Apple, Steam Deck, Linux, Windows, and Android.
+        </p>
+        <div class="cta-row">
+          <a class="btn primary" href="https://testflight.apple.com/join/fpPuEuD6">Join Apple TestFlight (iOS / Mac / Vision Pro / TV)</a>
+          <a class="btn" href="https://github.com/Spshulem/PrismPlay/releases/latest">Download Latest Release</a>
+          <a class="btn" href="https://github.com/Spshulem/PrismPlay">View Source on GitHub</a>
+        </div>
+      </section>
+
+      <section class="grid">
+        <div class="card">
+          <h3>All Services, One Hub</h3>
+          <p>GeForce NOW (WebRTC + CloudMatch), Xbox Cloud Gaming &amp; Home Console, PlayStation Remote Play, Sunshine/Apollo (Moonlight), Boosteroid, and Amazon Luna.</p>
+        </div>
+        <div class="card">
+          <h3>Voice Dictation-to-Chat (WoW / MMO)</h3>
+          <p>On-device speech recognition types straight into in-game chat with automatic <code>Enter → Message → Enter</code> framing and <code>/p</code>, <code>/g</code>, <code>/s</code> channel prefixes.</p>
+        </div>
+        <div class="card">
+          <h3>Native Hardware Video</h3>
+          <p>MetalFX + VideoToolbox EDR on Apple, VA-API / Vulkan / D3D11 + WebCodecs on Desktop &amp; Steam Deck OLED, and MediaCodec 10-bit HDR + 120Hz on Android.</p>
+        </div>
+        <div class="card">
+          <h3>Steam Deck Gaming Mode</h3>
+          <p>90Hz OLED 1280×800 preset, spatial controller navigation, and one-line install:</p>
+          <code>curl -fsSL https://raw.githubusercontent.com/Spshulem/PrismPlay/main/scripts/install-steamdeck.sh | bash</code>
+        </div>
+      </section>
+
+      <footer>
+        Built by Spencer Shulem · Context Limit · MIT Licensed · Zero Subscriptions · Zero Ads · Zero Telemetry
+      </footer>
+    </div>
+  </body>
+</html>
