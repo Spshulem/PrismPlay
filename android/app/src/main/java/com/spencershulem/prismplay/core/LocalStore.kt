@@ -2,6 +2,7 @@ package com.spencershulem.prismplay.core
 
 import android.content.Context
 import com.spencershulem.prismplay.providers.GfnSessionTokens
+import com.spencershulem.prismplay.providers.XboxStoredAccount
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -64,6 +65,19 @@ class LocalStore(context: Context) {
             prefs.edit().remove("gfn_tokens").apply()
         } else {
             prefs.edit().putString("gfn_tokens", json.encodeToString(tokens)).apply()
+        }
+    }
+
+    fun loadXboxAccount(): XboxStoredAccount? {
+        val raw = prefs.getString("xbox_account", null) ?: return null
+        return runCatching { json.decodeFromString<XboxStoredAccount>(raw) }.getOrNull()
+    }
+
+    fun saveXboxAccount(account: XboxStoredAccount?) {
+        if (account == null) {
+            prefs.edit().remove("xbox_account").apply()
+        } else {
+            prefs.edit().putString("xbox_account", json.encodeToString(account)).apply()
         }
     }
 

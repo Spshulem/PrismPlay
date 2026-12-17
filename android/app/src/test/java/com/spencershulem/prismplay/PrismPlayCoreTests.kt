@@ -136,4 +136,92 @@ class PrismPlayCoreTests {
         assertTrue(encoded.contains("\"category\":\"streaming_issue\""))
         assertFalse(encoded.contains("\"email\""))
     }
+
+    @Test
+    fun gfnCloudMatchAndIceParsingWorkCleanly() {
+        assertEquals(
+            "wss://198.51.100.12:443/nvst/",
+            GfnClient.resolveSignalingUrl("198.51.100.12", "")
+        )
+        assertEquals(
+            "wss://rig-01.nvidiagrid.net/nvst/",
+            GfnClient.resolveSignalingUrl("198.51.100.12", "rtsps://rig-01.nvidiagrid.net:48322")
+        )
+
+        val raw = """
+        {
+          "session": {
+            "sessionId": "sess-xyz",
+            "status": 1,
+            "seatSetupInfo": { "queuePosition": 4 },
+            "connectionInfo": [
+              { "ip": "198.51.100.12", "resourcePath": "/nvst" }
+            ],
+            "monitorSettings": [
+              { "sdrHdrMode": 2 }
+            ],
+            "iceServerConfiguration": {
+              "iceServers": [
+                { "urls": ["stun:stun.l.google.com:19302"] }
+              ]
+            }
+          }
+        }
+        """.trimIndent()
+        val parsed = GfnClient.parseSessionAllocation(raw, "https://prod.cloudmatchbeta.nvidiagrid.net")
+        assertEquals("sess-xyz", parsed.sessionId)
+        assertTrue(parsed.isInQueue)
+        assertEquals(4, parsed.queuePosition)
+        assertEquals(2, parsed.acceptedSdrHdrMode)
+        assertEquals("wss://198.51.100.12:443/nvst", parsed.signalingUrl)
+        assertEquals(1, parsed.iceServers.size)
+        assertEquals("stun:stun.l.google.com:19302", parsed.iceServers.first().urls.first())
+    }
+
+    @Test
+    fun psDiscoveryAndMoonlightXmlParseCleanly() {
+        val probe = WolAndDiscovery.buildPsDiscoveryProbe(isPs5 = true)
+        assertTrue(String(probe).startsWith("SRCH * HTTP/1.1"))
+        val wakeup = WolAndDiscovery.buildPsWakeupPacket("123456", isPs5 = true)
+        assertTrue(String(wakeup).contains("user-credential:123456"))
+
+        val fakeResponse = """
+            HTTP/1.1 200 OK
+            host-id:PS5-AABBCC
+            host-name:Living Room PS5
+            host-type:PS5
+            host-request-port:9302
+            system-version:10000000
+        """.trimIndent().replace("\n", "\r\n").toByteArray()
+        val ps = WolAndDiscovery.parsePsDiscoveryResponse(fakeResponse, "192.168.1.50")
+        assertNotNull(ps)
+        assertEquals("Living Room PS5", ps?.name)
+        assertEquals("PS5", ps?.model)
+        assertEquals("192.168.1.50", ps?.address)
+        assertEquals(9302, ps?.port)
+
+        val serverXml = """
+            <root status_code="200">
+              <hostname>GamingRig</hostname>
+              <uniqueid>rig-01</uniqueid>
+              <HttpsPort>47984</HttpsPort>
+              <PairStatus>1</PairStatus>
+            </root>
+        """.trimIndent()
+        val server = WolAndDiscovery.parseMoonlightServerInfo(serverXml)
+        assertNotNull(server)
+        assertEquals("GamingRig", server?.hostname)
+        assertTrue(server?.isPaired == true)
+
+        val appsXml = """
+            <root status_code="200">
+              <App><ID>101</ID><AppTitle>Desktop</AppTitle></App>
+              <App><ID>202</ID><AppTitle>Elden Ring</AppTitle></App>
+            </root>
+        """.trimIndent()
+        val apps = WolAndDiscovery.parseMoonlightAppList(appsXml, "rig-01", "GamingRig")
+        assertEquals(2, apps.size)
+        assertEquals("Elden Ring", apps[1].title)
+        assertEquals(ProviderId.MOONLIGHT, apps[1].providerId)
+    }
 }

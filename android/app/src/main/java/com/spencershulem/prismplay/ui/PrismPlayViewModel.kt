@@ -15,15 +15,21 @@ import com.spencershulem.prismplay.core.ProviderId
 import com.spencershulem.prismplay.core.StreamQualityConfig
 import com.spencershulem.prismplay.core.WolAndDiscovery
 import com.spencershulem.prismplay.providers.GfnClient
+import com.spencershulem.prismplay.providers.GfnEndpoints
+import com.spencershulem.prismplay.providers.GfnSessionAllocation
 import com.spencershulem.prismplay.providers.XboxClient
 import com.spencershulem.prismplay.providers.XboxDeviceCodePrompt
+import com.spencershulem.prismplay.providers.XboxOffering
 import com.spencershulem.prismplay.streaming.AndroidMediaCapabilities
 import com.spencershulem.prismplay.streaming.GamepadInputHub
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
@@ -37,9 +43,13 @@ data class PrismUiState(
     val searchQueries: Map<ProviderId, String> = emptyMap(),
     val loadingProvider: ProviderId? = null,
     val gfnSignedIn: Boolean = false,
+    val xboxSignedIn: Boolean = false,
     val quality: StreamQualityConfig = StreamQualityConfig(),
     val capabilities: AndroidMediaCapabilities? = null,
     val activeStreamItem: CatalogItem? = null,
+    val activeGfnSession: GfnSessionAllocation? = null,
+    val streamStatus: String? = null,
+    val showVirtualGamepad: Boolean = false,
     val isSelfTestActive: Boolean = false,
     val noticeMessage: String? = null,
     val xboxPrompt: XboxDeviceCodePrompt? = null,
@@ -54,6 +64,9 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
     private val _uiState = MutableStateFlow(PrismUiState())
     val uiState: StateFlow<PrismUiState> = _uiState.asStateFlow()
 
+    private var xboxPollJob: Job? = null
+    private var streamPollJob: Job? = null
+
     init {
         val caps = AndroidMediaCapabilities.detect(application)
         val initialQuality = store.loadQuality().copy(
@@ -61,18 +74,23 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
             displayNativeHeight = caps.displayHeight
         )
         val gfnTokens = store.loadGfnTokens()
+        val xboxAcc = store.loadXboxAccount()
         _uiState.value = PrismUiState(
             providers = ProviderDescriptor.all(),
             recents = store.loadRecents(),
             favorites = store.loadFavorites(),
             hosts = store.loadHosts(),
             gfnSignedIn = gfnTokens != null,
+            xboxSignedIn = xboxAcc != null,
             quality = initialQuality,
             capabilities = caps
         )
         inputHub.refreshConnectedName()
         if (gfnTokens != null) {
             refreshGfnCatalog("")
+        }
+        if (xboxAcc != null) {
+            refreshXboxCatalogs()
         }
     }
 
@@ -89,6 +107,8 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun dismissXboxPrompt() {
+        xboxPollJob?.cancel()
+        xboxPollJob = null
         _uiState.update { it.copy(xboxPrompt = null) }
     }
 
@@ -170,9 +190,137 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
     fun startXboxDeviceCode() {
         viewModelScope.launch {
             runCatching { XboxClient.startDeviceCode(httpClient) }
-                .onSuccess { prompt -> _uiState.update { it.copy(xboxPrompt = prompt) } }
+                .onSuccess { prompt ->
+                    _uiState.update { it.copy(xboxPrompt = prompt) }
+                    xboxPollJob?.cancel()
+                    xboxPollJob = viewModelScope.launch {
+                        val stepMs = prompt.interval.coerceAtLeast(3L) * 1000L
+                        repeat(60) {
+                            delay(stepMs)
+                            if (_uiState.value.xboxPrompt == null) return@launch
+                            val acc = runCatching { XboxClient.pollDeviceCode(httpClient, prompt.deviceCode) }.getOrNull()
+                            if (acc != null) {
+                                store.saveXboxAccount(acc)
+                                _uiState.update {
+                                    it.copy(
+                                        xboxSignedIn = true,
+                                        xboxPrompt = null,
+                                        noticeMessage = "Signed in to Xbox as ${acc.gamertag}"
+                                    )
+                                }
+                                refreshXboxCatalogs()
+                                return@launch
+                            }
+                        }
+                    }
+                }
                 .onFailure { err -> _uiState.update { it.copy(noticeMessage = err.message) } }
         }
+    }
+
+    fun refreshXboxCatalogs() {
+        val account = store.loadXboxAccount() ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingProvider = ProviderId.XBOX_CLOUD, noticeMessage = null) }
+            val query = _uiState.value.searchQueries[ProviderId.XBOX_CLOUD]
+            runCatching {
+                val cloudCtx = XboxClient.acquireContext(httpClient, account, XboxOffering.CLOUD)
+                val cloudItems = XboxClient.fetchCloudCatalog(httpClient, cloudCtx, query)
+                val homeItems = runCatching {
+                    val homeCtx = XboxClient.acquireContext(httpClient, account, XboxOffering.HOME)
+                    XboxClient.fetchConsoles(httpClient, homeCtx)
+                }.getOrDefault(emptyList())
+                cloudItems to homeItems
+            }.onSuccess { (cloudItems, homeItems) ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        loadingProvider = null,
+                        catalogs = cur.catalogs +
+                            (ProviderId.XBOX_CLOUD to cloudItems) +
+                            (ProviderId.XBOX_REMOTE to homeItems)
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(loadingProvider = null, noticeMessage = err.message) }
+            }
+        }
+    }
+
+    fun signOutXbox() {
+        store.saveXboxAccount(null)
+        _uiState.update {
+            it.copy(
+                xboxSignedIn = false,
+                catalogs = it.catalogs - ProviderId.XBOX_CLOUD - ProviderId.XBOX_REMOTE
+            )
+        }
+    }
+
+    fun discoverLan(providerId: ProviderId) {
+        when (providerId) {
+            ProviderId.GEFORCE_NOW -> refreshGfnCatalog()
+            ProviderId.XBOX_CLOUD, ProviderId.XBOX_REMOTE -> refreshXboxCatalogs()
+            ProviderId.PLAYSTATION_REMOTE -> viewModelScope.launch {
+                _uiState.update { it.copy(loadingProvider = ProviderId.PLAYSTATION_REMOTE) }
+                runCatching { WolAndDiscovery.discoverPsConsoles() }
+                    .onSuccess { found ->
+                        _uiState.update { cur ->
+                            val existingAddrs = cur.hosts.filter { it.providerId == ProviderId.PLAYSTATION_REMOTE }
+                                .map { it.address }.toSet()
+                            val additions = found.filter { it.address !in existingAddrs }.map { ps ->
+                                ManualHostEntry(
+                                    id = "ps-${ps.hostId}",
+                                    providerId = ProviderId.PLAYSTATION_REMOTE,
+                                    displayName = "${ps.name} (${ps.model})",
+                                    address = ps.address,
+                                    port = ps.port,
+                                    isPaired = false
+                                )
+                            }
+                            val nextHosts = additions + cur.hosts
+                            store.saveHosts(nextHosts)
+                            cur.copy(
+                                loadingProvider = null,
+                                hosts = nextHosts,
+                                noticeMessage = "Discovered ${found.size} PlayStation console(s) on LAN."
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update { it.copy(loadingProvider = null, noticeMessage = err.message) }
+                    }
+            }
+            ProviderId.MOONLIGHT -> viewModelScope.launch {
+                _uiState.update { it.copy(loadingProvider = ProviderId.MOONLIGHT) }
+                val mlHosts = _uiState.value.hosts.filter { it.providerId == ProviderId.MOONLIGHT }
+                if (mlHosts.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            loadingProvider = null,
+                            noticeMessage = "Add a Sunshine/Apollo host IP first, then tap Discover/Sync."
+                        )
+                    }
+                    return@launch
+                }
+                val collected = mutableListOf<CatalogItem>()
+                for (host in mlHosts) {
+                    runCatching { WolAndDiscovery.queryMoonlightHost(httpClient, host.address, host.port) }
+                        .onSuccess { (_, apps) -> collected += apps }
+                }
+                _uiState.update { cur ->
+                    cur.copy(
+                        loadingProvider = null,
+                        catalogs = cur.catalogs + (ProviderId.MOONLIGHT to collected),
+                        noticeMessage = "Synced ${collected.size} Moonlight/Sunshine app(s)."
+                    )
+                }
+            }
+            else -> _uiState.update { it.copy(noticeMessage = "Use Web Portal or sign in to browse ${providerId.wireValue}.") }
+        }
+    }
+
+    fun toggleVirtualGamepad() {
+        _uiState.update { it.copy(showVirtualGamepad = !it.showVirtualGamepad) }
     }
 
     fun toggleFavorite(item: CatalogItem) {
@@ -194,21 +342,98 @@ class PrismPlayViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun launchItem(item: CatalogItem) {
+        streamPollJob?.cancel()
         _uiState.update { cur ->
             val nextRecents = (listOf(item) + cur.recents.filterNot {
                 it.providerId == item.providerId && it.id == item.id
             }).take(LocalStore.MAX_RECENTS)
             store.saveRecents(nextRecents)
-            cur.copy(recents = nextRecents, activeStreamItem = item, isSelfTestActive = false)
+            cur.copy(
+                recents = nextRecents,
+                activeStreamItem = item,
+                activeGfnSession = null,
+                streamStatus = null,
+                isSelfTestActive = false
+            )
+        }
+        if (item.providerId == ProviderId.GEFORCE_NOW) {
+            val tokens = store.loadGfnTokens()
+            if (tokens == null) {
+                _uiState.update {
+                    it.copy(streamStatus = "Sign in to GeForce NOW or use Web Portal for live CloudMatch streaming.")
+                }
+                return
+            }
+            val appId = item.metadata["launchAppId"] ?: item.id
+            streamPollJob = viewModelScope.launch {
+                _uiState.update { it.copy(streamStatus = "Allocating GeForce NOW rig...") }
+                runCatching {
+                    var alloc = GfnClient.allocateSession(
+                        client = httpClient,
+                        baseUrl = GfnEndpoints.DEFAULT_STREAMING_URL,
+                        token = tokens.serviceToken(),
+                        appId = appId,
+                        quality = _uiState.value.quality,
+                        deviceId = store.deviceId()
+                    )
+                    while (isActive && alloc.signalingUrl.isNullOrBlank() && (alloc.status == 0 || alloc.status == 1)) {
+                        val queueMsg = alloc.queuePosition?.let { "Queue position #$it..." } ?: "Provisioning rig..."
+                        _uiState.update { it.copy(streamStatus = queueMsg) }
+                        delay(2000)
+                        alloc = GfnClient.pollSession(httpClient, alloc, tokens.serviceToken(), store.deviceId())
+                    }
+                    if (alloc.status == 3) {
+                        alloc = GfnClient.claimSession(httpClient, alloc, appId, tokens.serviceToken(), store.deviceId())
+                    }
+                    alloc
+                }.onSuccess { alloc ->
+                    if (!alloc.signalingUrl.isNullOrBlank()) {
+                        _uiState.update {
+                            it.copy(
+                                activeGfnSession = alloc,
+                                streamStatus = "Signaling ready — connecting WebRTC..."
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(streamStatus = "Session status ${alloc.status} without signaling URL.") }
+                    }
+                }.onFailure { err ->
+                    _uiState.update { it.copy(streamStatus = "CloudMatch error: ${err.message}") }
+                }
+            }
         }
     }
 
     fun startSelfTest() {
-        _uiState.update { it.copy(activeStreamItem = null, isSelfTestActive = true) }
+        streamPollJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeStreamItem = null,
+                activeGfnSession = null,
+                streamStatus = null,
+                isSelfTestActive = true
+            )
+        }
     }
 
     fun closeStream() {
-        _uiState.update { it.copy(activeStreamItem = null, isSelfTestActive = false) }
+        streamPollJob?.cancel()
+        streamPollJob = null
+        val sessionToStop = _uiState.value.activeGfnSession
+        val tokens = store.loadGfnTokens()
+        if (sessionToStop != null && tokens != null) {
+            viewModelScope.launch {
+                GfnClient.stopSession(httpClient, sessionToStop, tokens.serviceToken(), store.deviceId())
+            }
+        }
+        _uiState.update {
+            it.copy(
+                activeStreamItem = null,
+                activeGfnSession = null,
+                streamStatus = null,
+                isSelfTestActive = false
+            )
+        }
     }
 
     fun updateQuality(next: StreamQualityConfig) {

@@ -78,6 +78,18 @@ class GamepadInputHub(private val context: Context) {
         return true
     }
 
+    fun setVirtualButton(maskBit: Int, pressed: Boolean) {
+        val cur = _state.value
+        val nextButtons = if (pressed) {
+            cur.buttons or maskBit
+        } else {
+            cur.buttons and maskBit.inv()
+        }
+        if (nextButtons != cur.buttons) {
+            _state.value = cur.copy(buttons = nextButtons)
+        }
+    }
+
     fun handleGenericMotionEvent(event: MotionEvent): Boolean {
         if ((event.source and InputDevice.SOURCE_JOYSTICK) == 0 &&
             (event.source and InputDevice.SOURCE_GAMEPAD) == 0

@@ -40,6 +40,32 @@ const bridge = new RustBridge();
 let mainWindow: BrowserWindow | null = null;
 let wakeBlockerId: number | null = null;
 
+function isAllowedStreamingCertHost(requestUrl: string): boolean {
+  try {
+    const parsed = new URL(requestUrl);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host.endsWith('.nvidiagrid.net') ||
+      host.endsWith('.geforcenow.com') ||
+      parsed.pathname.startsWith('/nvst') ||
+      /^192\.168\./.test(host) ||
+      /^10\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
+app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
+  if (isAllowedStreamingCertHost(url)) {
+    event.preventDefault();
+    callback(true);
+  } else {
+    callback(false);
+  }
+});
+
 function createMainWindow(): void {
   const primary = screen.getPrimaryDisplay();
   const bounds = primary.bounds;

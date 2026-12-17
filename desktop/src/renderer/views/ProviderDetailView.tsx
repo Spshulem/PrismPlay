@@ -30,6 +30,7 @@ interface Props {
   onToggleFavorite: (item: CatalogItem) => void;
   onAddHost: (host: Omit<ManualHostEntry, 'id' | 'isPaired'>) => void;
   onWakeHost: (mac: string) => void;
+  onDiscoverLan?: () => void;
   onAdoptGfnToken: (jwt: string) => void;
 }
 
@@ -50,6 +51,7 @@ export const ProviderDetailView: React.FC<Props> = ({
   onToggleFavorite,
   onAddHost,
   onWakeHost,
+  onDiscoverLan,
   onAdoptGfnToken
 }) => {
   const defaultMode = provider.supportsCatalog ? 'library' : 'portal';
@@ -182,15 +184,29 @@ export const ProviderDetailView: React.FC<Props> = ({
           </button>
 
           {provider.supportsConsoleTargets && (
-            <button
-              type="button"
-              className="btn"
-              data-focusable="true"
-              onClick={() => setShowHostForm((v) => !v)}
-            >
-              <HardDrive size={14} />
-              Add Host / IP
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn"
+                data-focusable="true"
+                onClick={() => setShowHostForm((v) => !v)}
+              >
+                <HardDrive size={14} />
+                Add Host / IP
+              </button>
+              {onDiscoverLan && (
+                <button
+                  type="button"
+                  className="btn"
+                  data-focusable="true"
+                  onClick={onDiscoverLan}
+                  disabled={isLoading}
+                >
+                  <RefreshCw size={14} />
+                  {provider.id === 'moonlight' ? 'Sync Host Apps' : 'Discover LAN'}
+                </button>
+              )}
+            </>
           )}
 
           {provider.supportsWebOAuth && !isSignedIn && (

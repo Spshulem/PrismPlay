@@ -59,6 +59,10 @@ fun PrismPlayRoot(viewModel: PrismPlayViewModel) {
             selfTestMode = state.isSelfTestActive,
             quality = state.quality,
             inputHub = viewModel.inputHub,
+            gfnSession = state.activeGfnSession,
+            streamStatus = state.streamStatus,
+            showVirtualGamepad = state.showVirtualGamepad,
+            onToggleVirtualGamepad = { viewModel.toggleVirtualGamepad() },
             onClose = { viewModel.closeStream() }
         )
         return
@@ -148,10 +152,16 @@ fun PrismPlayRoot(viewModel: PrismPlayViewModel) {
                             provider = selectedProvider,
                             state = state,
                             onSearchChange = { viewModel.updateSearchQuery(selectedProvider.id, it) },
-                            onRefresh = { viewModel.refreshGfnCatalog() },
+                            onRefresh = { viewModel.discoverLan(selectedProvider.id) },
                             onSignInOAuth = { viewModel.startGfnOAuth() },
                             onStartDeviceCode = { viewModel.startXboxDeviceCode() },
-                            onSignOut = { viewModel.signOutGfn() },
+                            onSignOut = {
+                                if (selectedProvider.id == ProviderId.XBOX_CLOUD || selectedProvider.id == ProviderId.XBOX_REMOTE) {
+                                    viewModel.signOutXbox()
+                                } else {
+                                    viewModel.signOutGfn()
+                                }
+                            },
                             onLaunchItem = { viewModel.launchItem(it) },
                             onToggleFavorite = { viewModel.toggleFavorite(it) },
                             onAddHost = { name, addr, port, mac ->

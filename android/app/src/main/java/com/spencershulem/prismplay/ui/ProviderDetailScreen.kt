@@ -98,11 +98,23 @@ fun ProviderDetailScreen(
         add(ProviderTabMode.FAVORITES)
     }
 
-    val catalog = state.catalogs[provider.id].orEmpty()
+    val rawCatalog = state.catalogs[provider.id].orEmpty()
     val favorites = state.favorites.filter { it.providerId == provider.id }
     val hosts = state.hosts.filter { it.providerId == provider.id }
     val searchQuery = state.searchQueries[provider.id].orEmpty()
-    val isSignedIn = provider.id == ProviderId.GEFORCE_NOW && state.gfnSignedIn
+    val catalog = if (provider.id != ProviderId.GEFORCE_NOW && searchQuery.isNotBlank()) {
+        rawCatalog.filter {
+            it.title.contains(searchQuery, ignoreCase = true) ||
+                it.subtitle.contains(searchQuery, ignoreCase = true)
+        }
+    } else {
+        rawCatalog
+    }
+    val isSignedIn = when (provider.id) {
+        ProviderId.GEFORCE_NOW -> state.gfnSignedIn
+        ProviderId.XBOX_CLOUD, ProviderId.XBOX_REMOTE -> state.xboxSignedIn
+        else -> false
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Card(
@@ -123,6 +135,9 @@ fun ProviderDetailScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (provider.supportsConsoleTargets) {
+                            OutlinedButton(onClick = onRefresh) {
+                                Text(if (provider.id == ProviderId.MOONLIGHT) "Sync" else "Discover")
+                            }
                             OutlinedButton(onClick = { showAddHost = true }) {
                                 Icon(Icons.Default.Add, contentDescription = null)
                                 Spacer(Modifier.width(4.dp))

@@ -41,6 +41,7 @@ export const App: React.FC = () => {
     hosts: []
   });
   const [gfnSignedIn, setGfnSignedIn] = useState(false);
+  const [xboxSignedIn, setXboxSignedIn] = useState(false);
   const [catalogs, setCatalogs] = useState<Partial<Record<ProviderId, CatalogItem[]>>>({});
   const [searchQueries, setSearchQueries] = useState<Partial<Record<ProviderId, string>>>({});
   const [loadingProvider, setLoadingProvider] = useState<ProviderId | null>(null);
@@ -78,6 +79,77 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const refreshXbox = useCallback(async (providerId: 'xboxCloud' | 'xboxRemote', query?: string) => {
+    if (!window.prism) return;
+    setLoadingProvider(providerId);
+    try {
+      const method = providerId === 'xboxRemote' ? 'xbox_fetch_consoles' : 'xbox_fetch_catalog';
+      const items = await window.prism.rpc<CatalogItem[]>(method, { query: query ?? '' });
+      setCatalogs((prev) => ({ ...prev, [providerId]: items }));
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to sync Xbox library');
+    } finally {
+      setLoadingProvider(null);
+    }
+  }, []);
+
+  const runLanDiscovery = useCallback(
+    async (providerId: ProviderId) => {
+      if (!window.prism) return;
+      setLoadingProvider(providerId);
+      try {
+        if (providerId === 'playStationRemote') {
+          const consoles = await window.prism.rpc<
+            { hostId: string; name: string; model: string; address: string; port: number }[]
+          >('discover_ps_consoles', { timeoutMs: 1400 });
+          if (consoles.length === 0) {
+            setNotice('No PS5 / PS4 consoles responded to UDP broadcast. You can add an IP manually.');
+          } else {
+            setState((prev) => {
+              const merged = [...prev.hosts];
+              for (const c of consoles) {
+                if (!merged.some((h) => h.address === c.address && h.providerId === 'playStationRemote')) {
+                  merged.unshift({
+                    id: c.hostId,
+                    providerId: 'playStationRemote',
+                    displayName: `${c.name} (${c.model})`,
+                    address: c.address,
+                    port: c.port,
+                    isPaired: true
+                  });
+                }
+              }
+              void window.prism?.rpc('save_hosts', merged);
+              return { ...prev, hosts: merged };
+            });
+            setNotice(`Found ${consoles.length} PlayStation console(s) on your LAN.`);
+          }
+        } else if (providerId === 'moonlight') {
+          const hosts = state.hosts.filter((h) => h.providerId === 'moonlight');
+          if (hosts.length === 0) {
+            setNotice('Add a Sunshine / Apollo host IP first, then click Sync Host Apps.');
+            return;
+          }
+          const allApps: CatalogItem[] = [];
+          for (const h of hosts) {
+            const res = await window.prism.rpc<{
+              info: { hostname: string; macAddress?: string | null; isPaired: boolean };
+              apps: CatalogItem[];
+            }>('moonlight_query_host', { address: h.address, port: h.port });
+            allApps.push(...res.apps);
+          }
+          setCatalogs((prev) => ({ ...prev, moonlight: allApps }));
+          setNotice(`Synced ${allApps.length} Sunshine/Apollo app(s) across ${hosts.length} host(s).`);
+        }
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : 'LAN discovery failed');
+      } finally {
+        setLoadingProvider(null);
+      }
+    },
+    [state.hosts]
+  );
+
   useEffect(() => {
     let mounted = true;
     const bootstrap = async () => {
@@ -90,25 +162,31 @@ export const App: React.FC = () => {
       setPlatform(plat);
       setProviders(provs);
 
-      const loaded = await window.prism.rpc<{ state: PersistedAppState; gfnSignedIn: boolean }>(
-        'load_state',
-        {
-          displayWidth: plat.displayWidth,
-          displayHeight: plat.displayHeight
-        }
-      );
+      const loaded = await window.prism.rpc<{
+        state: PersistedAppState;
+        gfnSignedIn: boolean;
+        xboxSignedIn: boolean;
+      }>('load_state', {
+        displayWidth: plat.displayWidth,
+        displayHeight: plat.displayHeight
+      });
       if (!mounted) return;
       setState(loaded.state);
       setGfnSignedIn(loaded.gfnSignedIn);
+      setXboxSignedIn(loaded.xboxSignedIn);
       if (loaded.gfnSignedIn) {
         void refreshGfnCatalog('');
+      }
+      if (loaded.xboxSignedIn) {
+        void refreshXbox('xboxCloud', '');
+        void refreshXbox('xboxRemote', '');
       }
     };
     void bootstrap();
     return () => {
       mounted = false;
     };
-  }, [refreshGfnCatalog]);
+  }, [refreshGfnCatalog, refreshXbox]);
 
   const sectionsCycle = useMemo<ActiveSection[]>(() => {
     return [
@@ -199,9 +277,30 @@ export const App: React.FC = () => {
         userCode: string;
         verificationUri: string;
         deviceCode: string;
+        interval?: number;
       }>('xbox_start_device_code');
       setXboxPrompt(prompt);
       await window.prism.openExternal(prompt.verificationUri);
+
+      const pollLoop = async () => {
+        for (let attempt = 0; attempt < 60; attempt++) {
+          await new Promise((r) => setTimeout(r, (prompt.interval ?? 5) * 1000));
+          try {
+            await window.prism!.rpc('xbox_poll_device_code', { deviceCode: prompt.deviceCode });
+            setXboxSignedIn(true);
+            setXboxPrompt(null);
+            await Promise.all([refreshXbox('xboxCloud', ''), refreshXbox('xboxRemote', '')]);
+            return;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : '';
+            if (!msg.includes('pending')) {
+              setNotice(msg);
+              return;
+            }
+          }
+        }
+      };
+      void pollLoop();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Device code error');
     }
@@ -286,7 +385,7 @@ export const App: React.FC = () => {
           </button>
           <button
             type="button"
-            className="nav-item"
+            className={`nav-item`}
             data-focusable="true"
             onClick={() => setShowFeedback(true)}
           >
@@ -393,26 +492,48 @@ export const App: React.FC = () => {
               catalog={catalogs[activeProvider.id] ?? []}
               favorites={state.favorites}
               hosts={state.hosts}
-              isSignedIn={activeProvider.id === 'geforceNow' && gfnSignedIn}
+              isSignedIn={
+                (activeProvider.id === 'geforceNow' && gfnSignedIn) ||
+                ((activeProvider.id === 'xboxCloud' || activeProvider.id === 'xboxRemote') &&
+                  xboxSignedIn)
+              }
               isLoading={loadingProvider === activeProvider.id}
               searchQuery={searchQueries[activeProvider.id] ?? ''}
               onSearchChange={(q) => {
                 setSearchQueries((prev) => ({ ...prev, [activeProvider.id]: q }));
                 if (activeProvider.id === 'geforceNow' && gfnSignedIn) {
                   void refreshGfnCatalog(q);
+                } else if (activeProvider.id === 'xboxCloud' && xboxSignedIn) {
+                  void refreshXbox('xboxCloud', q);
                 }
               }}
               onRefresh={() => {
                 if (activeProvider.id === 'geforceNow') {
                   void refreshGfnCatalog(searchQueries.geforceNow);
+                } else if (activeProvider.id === 'xboxCloud' || activeProvider.id === 'xboxRemote') {
+                  void refreshXbox(activeProvider.id, searchQueries[activeProvider.id]);
+                } else if (
+                  activeProvider.id === 'playStationRemote' ||
+                  activeProvider.id === 'moonlight'
+                ) {
+                  void runLanDiscovery(activeProvider.id);
                 }
               }}
               onSignInOAuth={startGfnOAuth}
               onDeviceCodeSignIn={startXboxDeviceCode}
               onSignOut={async () => {
-                await window.prism?.rpc('gfn_sign_out');
-                setGfnSignedIn(false);
-                setCatalogs((prev) => ({ ...prev, geforceNow: [] }));
+                if (activeProvider.id === 'geforceNow') {
+                  await window.prism?.rpc('gfn_sign_out');
+                  setGfnSignedIn(false);
+                  setCatalogs((prev) => ({ ...prev, geforceNow: [] }));
+                } else if (
+                  activeProvider.id === 'xboxCloud' ||
+                  activeProvider.id === 'xboxRemote'
+                ) {
+                  await window.prism?.rpc('xbox_sign_out');
+                  setXboxSignedIn(false);
+                  setCatalogs((prev) => ({ ...prev, xboxCloud: [], xboxRemote: [] }));
+                }
               }}
               onLaunchItem={launchItem}
               onToggleFavorite={toggleFavorite}
@@ -428,6 +549,13 @@ export const App: React.FC = () => {
                   return { ...prev, hosts };
                 });
               }}
+              onDiscoverLan={
+                activeProvider.supportsConsoleTargets
+                  ? () => {
+                      void runLanDiscovery(activeProvider.id);
+                    }
+                  : undefined
+              }
               onWakeHost={async (mac) => {
                 try {
                   await window.prism?.rpc('send_wol', { mac });

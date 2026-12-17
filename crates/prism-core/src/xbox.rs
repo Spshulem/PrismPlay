@@ -1,6 +1,11 @@
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use thiserror::Error;
+use tokio::time::{sleep, Duration};
+
+use crate::models::{CatalogItem, ProviderId};
 
 pub struct XboxEndpoints;
 
@@ -11,6 +16,7 @@ impl XboxEndpoints {
         "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
     pub const TOKEN_URL: &'static str =
         "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+    pub const LIVE_TOKEN_URL: &'static str = "https://login.live.com/oauth20_token.srf";
     pub const USER_AUTH_URL: &'static str = "https://user.auth.xboxlive.com/user/authenticate";
     pub const XSTS_AUTH_URL: &'static str = "https://xsts.auth.xboxlive.com/xsts/authorize";
 }
@@ -65,6 +71,14 @@ pub struct XboxAccount {
     pub expires_at_unix: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XboxStreamingContext {
+    pub token: String,
+    pub base_url: String,
+    pub offering: XboxOffering,
+}
+
 pub async fn start_device_code_sign_in(client: &Client) -> Result<DeviceCodePrompt, XboxAuthError> {
     let params = [
         ("client_id", XboxEndpoints::MICROSOFT_CLIENT_ID),
@@ -81,9 +95,25 @@ pub async fn start_device_code_sign_in(client: &Client) -> Result<DeviceCodeProm
     if !resp.status().is_success() {
         return Err(XboxAuthError::Http(format!("HTTP {}", resp.status())));
     }
-    resp.json::<DeviceCodePrompt>()
+    #[derive(Deserialize)]
+    struct RawPrompt {
+        device_code: String,
+        user_code: String,
+        verification_uri: String,
+        expires_in: Option<i64>,
+        interval: Option<i64>,
+    }
+    let raw: RawPrompt = resp
+        .json()
         .await
-        .map_err(|e| XboxAuthError::Http(e.to_string()))
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+    Ok(DeviceCodePrompt {
+        device_code: raw.device_code,
+        user_code: raw.user_code,
+        verification_uri: raw.verification_uri,
+        expires_in: raw.expires_in.unwrap_or(900),
+        interval: raw.interval.unwrap_or(5),
+    })
 }
 
 pub async fn poll_device_code_sign_in(
@@ -96,6 +126,7 @@ pub async fn poll_device_code_sign_in(
         refresh_token: Option<String>,
         expires_in: Option<i64>,
         error: Option<String>,
+        error_description: Option<String>,
     }
 
     let params = [
@@ -119,19 +150,483 @@ pub async fn poll_device_code_sign_in(
         return Err(XboxAuthError::Pending);
     }
     if let Some(err) = body.error {
-        return Err(XboxAuthError::Http(err));
+        return Err(XboxAuthError::Http(
+            body.error_description.unwrap_or(err),
+        ));
     }
 
     let access_token = body
         .access_token
         .ok_or_else(|| XboxAuthError::Http("Missing access_token".into()))?;
+    let user_tok = fetch_user_token(client, &access_token).await?;
+    let (_, gamertag, xuid) = fetch_xsts_token(client, &user_tok, "http://xboxlive.com").await?;
     let now = chrono::Utc::now().timestamp();
 
     Ok(XboxAccount {
-        xuid: String::new(),
-        gamertag: "Xbox Player".into(),
+        xuid: xuid.unwrap_or_else(|| "xbox-user".into()),
+        gamertag: gamertag.unwrap_or_else(|| "Xbox Player".into()),
         access_token,
         refresh_token: body.refresh_token,
         expires_at_unix: now + body.expires_in.unwrap_or(3600),
     })
+}
+
+async fn post_xbox_token(
+    client: &Client,
+    url: &str,
+    body: &Value,
+) -> Result<(String, Option<String>, Option<String>), XboxAuthError> {
+    let resp = client
+        .post(url)
+        .header("x-xbl-contract-version", "1")
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .header("Origin", "https://www.xbox.com")
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(XboxAuthError::Http(format!("HTTP {code}: {text}")));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+    let token = val
+        .get("Token")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| XboxAuthError::Http("Missing Xbox Token".into()))?
+        .to_string();
+    let xui = val
+        .pointer("/DisplayClaims/xui/0")
+        .and_then(|v| v.as_object());
+    let gt = xui
+        .and_then(|m| m.get("gtg"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let xuid = xui
+        .and_then(|m| m.get("xid"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Ok((token, gt, xuid))
+}
+
+pub async fn fetch_user_token(client: &Client, ms_access_token: &str) -> Result<String, XboxAuthError> {
+    let body = json!({
+        "Properties": {
+            "AuthMethod": "RPS",
+            "RpsTicket": format!("d={ms_access_token}"),
+            "SiteName": "user.auth.xboxlive.com"
+        },
+        "RelyingParty": "http://auth.xboxlive.com",
+        "TokenType": "JWT"
+    });
+    let (tok, _, _) = post_xbox_token(client, XboxEndpoints::USER_AUTH_URL, &body).await?;
+    Ok(tok)
+}
+
+pub async fn fetch_xsts_token(
+    client: &Client,
+    user_token: &str,
+    relying_party: &str,
+) -> Result<(String, Option<String>, Option<String>), XboxAuthError> {
+    let body = json!({
+        "Properties": {
+            "SandboxId": "RETAIL",
+            "UserTokens": [user_token]
+        },
+        "RelyingParty": relying_party,
+        "TokenType": "JWT"
+    });
+    post_xbox_token(client, XboxEndpoints::XSTS_AUTH_URL, &body).await
+}
+
+pub async fn refresh_account_if_needed(
+    client: &Client,
+    account: &mut XboxAccount,
+) -> bool {
+    let now = chrono::Utc::now().timestamp();
+    if now < account.expires_at_unix.saturating_sub(300) {
+        return false;
+    }
+    let Some(refresh) = account.refresh_token.clone() else {
+        return false;
+    };
+    let form = [
+        ("client_id", XboxEndpoints::MICROSOFT_CLIENT_ID),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh.as_str()),
+        ("scope", XboxEndpoints::SCOPE),
+    ];
+    if let Ok(resp) = client.post(XboxEndpoints::TOKEN_URL).form(&form).send().await {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<Value>().await {
+                if let Some(tok) = val.get("access_token").and_then(|v| v.as_str()) {
+                    account.access_token = tok.to_string();
+                    if let Some(new_ref) = val.get("refresh_token").and_then(|v| v.as_str()) {
+                        account.refresh_token = Some(new_ref.to_string());
+                    }
+                    let exp = val.get("expires_in").and_then(|v| v.as_i64()).unwrap_or(3600);
+                    account.expires_at_unix = now + exp;
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub async fn login_gssv(
+    client: &Client,
+    gssv_xsts_token: &str,
+    offering: XboxOffering,
+) -> Result<XboxStreamingContext, XboxAuthError> {
+    let body = json!({
+        "offeringId": offering.slug(),
+        "token": gssv_xsts_token
+    });
+    let resp = client
+        .post(offering.login_url())
+        .header("Content-Type", "application/json")
+        .header("X-Gssv-Client", "XboxComBrowser")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(XboxAuthError::Http(format!("GSSV HTTP {code}: {text}")));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+    let gs_token = val
+        .get("gsToken")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| XboxAuthError::Http("Missing gsToken".into()))?
+        .to_string();
+    let region_uri = val
+        .pointer("/offeringSettings/regions/0/baseUri")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("https://{}.gssv-play-prod.xboxlive.com", offering.slug()));
+    Ok(XboxStreamingContext {
+        token: gs_token,
+        base_url: region_uri.trim_end_matches('/').to_string(),
+        offering,
+    })
+}
+
+pub async fn acquire_streaming_context(
+    client: &Client,
+    account: &mut XboxAccount,
+    offering: XboxOffering,
+) -> Result<(XboxStreamingContext, bool), XboxAuthError> {
+    let refreshed = refresh_account_if_needed(client, account).await;
+    let user_tok = fetch_user_token(client, &account.access_token).await?;
+    let (gssv_tok, _, _) = fetch_xsts_token(client, &user_tok, "http://gssv.xboxlive.com/").await?;
+    match login_gssv(client, &gssv_tok, offering).await {
+        Ok(ctx) => Ok((ctx, refreshed)),
+        Err(err) => {
+            if offering == XboxOffering::Xgpuweb {
+                let ctx = login_gssv(client, &gssv_tok, XboxOffering::Xgpuwebf2p).await?;
+                return Ok((ctx, refreshed));
+            }
+            Err(err)
+        }
+    }
+}
+
+pub async fn fetch_consoles(
+    client: &Client,
+    ctx: &XboxStreamingContext,
+) -> Result<Vec<CatalogItem>, XboxAuthError> {
+    let url = format!("{}/v6/servers/home", ctx.base_url);
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", ctx.token))
+        .header("X-Gssv-Client", "XboxComBrowser")
+        .send()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(XboxAuthError::Http(format!("HTTP {}", resp.status())));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+    let results = val.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    Ok(results
+        .into_iter()
+        .filter_map(|s| {
+            let id = s.get("serverId")?.as_str()?.to_string();
+            let name = s.get("deviceName")?.as_str()?.to_string();
+            let kind = s.get("consoleType").and_then(|v| v.as_str()).unwrap_or("Console");
+            let state = s.get("powerState").and_then(|v| v.as_str()).unwrap_or("Online");
+            let mut metadata = BTreeMap::new();
+            metadata.insert("consoleId".into(), id.clone());
+            Some(CatalogItem {
+                id,
+                provider_id: ProviderId::XboxRemote,
+                title: name,
+                subtitle: format!("{kind} · {state}"),
+                artwork_url: None,
+                storefront: Some("Xbox Home".into()),
+                is_console_target: true,
+                supports_hdr: false,
+                supports_120hz: false,
+                metadata,
+            })
+        })
+        .collect())
+}
+
+pub async fn fetch_cloud_catalog(
+    client: &Client,
+    ctx: &XboxStreamingContext,
+    query: Option<&str>,
+) -> Result<Vec<CatalogItem>, XboxAuthError> {
+    let url = format!("{}/v2/titles", ctx.base_url);
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", ctx.token))
+        .header("X-Gssv-Client", "XboxComBrowser")
+        .send()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(XboxAuthError::Http(format!("HTTP {}", resp.status())));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+    let results = val.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let trimmed = query.unwrap_or("").trim().to_lowercase();
+
+    Ok(results
+        .into_iter()
+        .take(120)
+        .filter_map(|entry| {
+            let id = entry.get("titleId")?.as_str()?.to_string();
+            let pid = entry
+                .pointer("/details/productId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let title = entry
+                .pointer("/details/productTitle")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&id)
+                .to_string();
+            if !trimmed.is_empty() && !title.to_lowercase().contains(&trimmed) {
+                return None;
+            }
+            let mut metadata = BTreeMap::new();
+            metadata.insert("titleId".into(), id.clone());
+            if !pid.is_empty() {
+                metadata.insert("productId".into(), pid);
+            }
+            Some(CatalogItem {
+                id,
+                provider_id: ProviderId::XboxCloud,
+                title,
+                subtitle: "Console Cloud Streaming".into(),
+                artwork_url: None,
+                storefront: Some("Xbox Cloud".into()),
+                is_console_target: false,
+                supports_hdr: false,
+                supports_120hz: false,
+                metadata,
+            })
+        })
+        .collect())
+}
+
+pub async fn start_session(
+    client: &Client,
+    ctx: &XboxStreamingContext,
+    kind: &str,
+    title_id: Option<&str>,
+    console_id: Option<&str>,
+) -> Result<String, XboxAuthError> {
+    let body = json!({
+        "clientSessionId": "",
+        "titleId": title_id.unwrap_or(""),
+        "systemUpdateGroup": "",
+        "settings": {
+            "nanoVersion": "V3;WebrtcTransport.dll",
+            "enableTextToSpeech": false,
+            "highContrast": 0,
+            "locale": "en-US",
+            "useIceConnection": false,
+            "timezoneOffsetMinutes": 0,
+            "sdkType": "web",
+            "osName": "windows",
+            "enableOptionalDataCollection": false
+        },
+        "serverId": console_id.unwrap_or(""),
+        "fallbackRegionNames": []
+    });
+    let url = format!("{}/v5/sessions/{kind}/play", ctx.base_url);
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", ctx.token))
+        .header("X-Gssv-Client", "XboxComBrowser")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(XboxAuthError::Http(format!("HTTP {code}: {text}")));
+    }
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+    let path = val
+        .get("sessionPath")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| XboxAuthError::Http("Missing sessionPath".into()))?;
+    if path.starts_with("http") {
+        Ok(path.to_string())
+    } else {
+        Ok(format!("{}/{}", ctx.base_url, path.trim_start_matches('/')))
+    }
+}
+
+pub async fn poll_session_provisioned(
+    client: &Client,
+    ctx: &XboxStreamingContext,
+    session_url: &str,
+) -> Result<(), XboxAuthError> {
+    for _ in 0..90 {
+        let state_url = format!("{}/state", session_url.trim_end_matches('/'));
+        let resp = client
+            .get(&state_url)
+            .header("Authorization", format!("Bearer {}", ctx.token))
+            .header("X-Gssv-Client", "XboxComBrowser")
+            .send()
+            .await
+            .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+        let val: Value = resp
+            .json()
+            .await
+            .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+        match val.get("state").and_then(|v| v.as_str()).unwrap_or("") {
+            "Provisioned" => return Ok(()),
+            "Failed" => {
+                let msg = val
+                    .pointer("/errorDetails/message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Xbox session provisioning failed");
+                return Err(XboxAuthError::Http(msg.into()));
+            }
+            _ => sleep(Duration::from_secs(1)).await,
+        }
+    }
+    Err(XboxAuthError::Http("Timed out waiting for Xbox provisioning".into()))
+}
+
+pub async fn exchange_sdp(
+    client: &Client,
+    ctx: &XboxStreamingContext,
+    session_url: &str,
+    offer_sdp: &str,
+) -> Result<String, XboxAuthError> {
+    let sdp_url = format!("{}/sdp", session_url.trim_end_matches('/'));
+    let offer_body = json!({
+        "messageType": "offer",
+        "sdp": offer_sdp,
+        "configuration": {
+            "chatConfiguration": {
+                "bytesPerSample": 2,
+                "expectedClipDurationMs": 20,
+                "format": { "codec": "opus", "container": "webm" },
+                "numChannels": 1,
+                "sampleFrequencyHz": 24000
+            },
+            "chat": { "minVersion": 1, "maxVersion": 1 },
+            "control": { "minVersion": 1, "maxVersion": 3 },
+            "input": { "minVersion": 1, "maxVersion": 8 },
+            "message": { "minVersion": 1, "maxVersion": 1 }
+        }
+    });
+    let _ = client
+        .post(&sdp_url)
+        .header("Authorization", format!("Bearer {}", ctx.token))
+        .header("X-Gssv-Client", "XboxComBrowser")
+        .json(&offer_body)
+        .send()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+
+    for _ in 0..30 {
+        let resp = client
+            .get(&sdp_url)
+            .header("Authorization", format!("Bearer {}", ctx.token))
+            .header("X-Gssv-Client", "XboxComBrowser")
+            .send()
+            .await
+            .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+        if resp.status().as_u16() != 204 {
+            if let Ok(val) = resp.json::<Value>().await {
+                if let Some(ex) = val.get("exchangeResponse").and_then(|v| v.as_str()) {
+                    if let Ok(inner) = serde_json::from_str::<Value>(ex) {
+                        if let Some(sdp) = inner.get("sdp").and_then(|v| v.as_str()) {
+                            return Ok(sdp.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+    Err(XboxAuthError::Http("Timed out waiting for Xbox SDP answer".into()))
+}
+
+pub async fn exchange_ice(
+    client: &Client,
+    ctx: &XboxStreamingContext,
+    session_url: &str,
+    candidates: Vec<Value>,
+) -> Result<Vec<Value>, XboxAuthError> {
+    let ice_url = format!("{}/ice", session_url.trim_end_matches('/'));
+    let _ = client
+        .post(&ice_url)
+        .header("Authorization", format!("Bearer {}", ctx.token))
+        .header("X-Gssv-Client", "XboxComBrowser")
+        .json(&json!({ "messageType": "iceCandidate", "candidate": candidates }))
+        .send()
+        .await
+        .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+
+    for _ in 0..20 {
+        let resp = client
+            .get(&ice_url)
+            .header("Authorization", format!("Bearer {}", ctx.token))
+            .header("X-Gssv-Client", "XboxComBrowser")
+            .send()
+            .await
+            .map_err(|e| XboxAuthError::Http(e.to_string()))?;
+        if resp.status().as_u16() != 204 {
+            if let Ok(val) = resp.json::<Value>().await {
+                if let Some(ex) = val.get("exchangeResponse").and_then(|v| v.as_str()) {
+                    if let Ok(list) = serde_json::from_str::<Vec<Value>>(ex) {
+                        return Ok(list);
+                    }
+                }
+            }
+        }
+        sleep(Duration::from_millis(400)).await;
+    }
+    Ok(Vec::new())
 }

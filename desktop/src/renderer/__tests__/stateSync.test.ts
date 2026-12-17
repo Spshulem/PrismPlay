@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CatalogItem } from '../types';
+import { buildGfnPeerSignInUrl } from '../streaming/gfnWebRTC';
 import {
   defaultQualityForPlatform,
   mergeRemoteRecents,
@@ -8,6 +9,13 @@ import {
 } from '../utils/stateSync';
 
 describe('PrismPlay Desktop stateSync & Steam Deck presets', () => {
+  it('builds valid GFN WebSocket peer sign_in URLs', () => {
+    const ws = buildGfnPeerSignInUrl('wss://rig.nvidiagrid.net/nvst/', 'sess-42', 'peer-123');
+    expect(ws).toBe(
+      'wss://rig.nvidiagrid.net/nvst/sign_in?peer_id=peer-123&version=2&peer_role=1&pairing_id=sess-42'
+    );
+  });
+
   it('selects native 1280x800 90Hz Steam Deck preset', () => {
     const preset = defaultQualityForPlatform(true, 1280, 800);
     expect(preset.resolution).toBe('steamDeck800p');

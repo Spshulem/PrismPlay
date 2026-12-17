@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use crate::gfn::auth::GfnSessionTokens;
 use crate::models::{PersistedAppState, StreamQualityConfig};
+use crate::xbox::XboxAccount;
 
 #[derive(Debug, Clone)]
 pub struct LocalStore {
@@ -58,6 +59,22 @@ impl LocalStore {
 
     pub fn delete_gfn_tokens(&self) -> std::io::Result<()> {
         let path = self.cred_path("gfn.session.v1");
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    pub fn load_xbox_account(&self) -> Option<XboxAccount> {
+        self.read_json(&self.cred_path("xbox.account.v1"))
+    }
+
+    pub fn save_xbox_account(&self, account: &XboxAccount) -> std::io::Result<()> {
+        self.write_json(&self.cred_path("xbox.account.v1"), account, true)
+    }
+
+    pub fn delete_xbox_account(&self) -> std::io::Result<()> {
+        let path = self.cred_path("xbox.account.v1");
         if path.exists() {
             fs::remove_file(path)?;
         }

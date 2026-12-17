@@ -3,15 +3,19 @@ package com.spencershulem.prismplay.providers
 import com.spencershulem.prismplay.core.CatalogItem
 import com.spencershulem.prismplay.core.GamepadInputState
 import com.spencershulem.prismplay.core.ProviderId
+import com.spencershulem.prismplay.core.StreamQualityConfig
 import com.spencershulem.prismplay.core.StreamVideoCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -24,12 +28,14 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.URL
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.UUID
 
 object GfnEndpoints {
     const val AUTH_ENDPOINT = "https://login.nvidia.com/authorize"
@@ -68,6 +74,26 @@ data class GfnSessionTokens(
     }
 }
 
+@Serializable
+data class GfnIceServerConfig(
+    val urls: List<String>,
+    val username: String? = null,
+    val credential: String? = null
+)
+
+@Serializable
+data class GfnSessionAllocation(
+    val sessionId: String,
+    val status: Int,
+    val streamingBaseUrl: String,
+    val serverIp: String,
+    val signalingUrl: String,
+    val queuePosition: Int? = null,
+    val acceptedSdrHdrMode: Int = 0,
+    val isInQueue: Boolean = false,
+    val iceServers: List<GfnIceServerConfig> = emptyList()
+)
+
 data class GfnPkcePair(val verifier: String, val challenge: String)
 
 object GfnClient {
@@ -96,6 +122,24 @@ object GfnClient {
         }
     }
     """
+
+    fun resolveSignalingUrl(serverIp: String, resourcePath: String): String {
+        if (resourcePath.startsWith("rtsps://") || resourcePath.startsWith("rtsp://")) {
+            val withoutScheme = resourcePath.removePrefix("rtsps://").removePrefix("rtsp://")
+            val host = withoutScheme.substringBefore(':').substringBefore('/').trim()
+            if (host.isNotEmpty() && !host.startsWith(".")) {
+                return "wss://$host/nvst/"
+            }
+        }
+        if (resourcePath.startsWith("wss://")) return resourcePath
+        val cleanIp = serverIp.trim()
+        if (cleanIp.isEmpty() || cleanIp.startsWith(".")) return ""
+        return if (resourcePath.startsWith("/")) {
+            "wss://$cleanIp:443$resourcePath"
+        } else {
+            "wss://$cleanIp:443/nvst/"
+        }
+    }
 
     fun generatePkce(): GfnPkcePair {
         val bytes = ByteArray(32)
@@ -384,6 +428,201 @@ object GfnClient {
         for (item in libraryItems) if (seen.add(item.id)) combined.add(item)
         for (item in browseItems) if (seen.add(item.id)) combined.add(item)
         combined
+    }
+
+    private fun standardCloudMatchHeaders(
+        builder: Request.Builder,
+        token: String,
+        deviceId: String
+    ): Request.Builder = builder
+        .header("User-Agent", GfnEndpoints.USER_AGENT)
+        .header("Authorization", "GFNJWT $token")
+        .header("Accept", "application/json")
+        .header("nv-browser-type", "CHROME")
+        .header("nv-client-id", GfnEndpoints.GFN_CLIENT_ID)
+        .header("nv-client-streamer", "WEBRTC")
+        .header("nv-client-type", "NATIVE")
+        .header("nv-client-version", GfnEndpoints.GFN_CLIENT_VERSION)
+        .header("nv-device-os", "WINDOWS")
+        .header("nv-device-type", "DESKTOP")
+        .header("x-device-id", deviceId)
+        .header("Origin", GfnEndpoints.WEB_ORIGIN)
+        .header("Referer", GfnEndpoints.WEB_REFERER)
+
+    fun parseSessionAllocation(rawJson: String, baseUrl: String): GfnSessionAllocation {
+        val root = json.parseToJsonElement(rawJson).jsonObject
+        val session = root["session"]?.jsonObject ?: root
+        val sessionId = session["sessionId"]?.jsonPrimitive?.content.orEmpty()
+        val status = session["status"]?.jsonPrimitive?.intOrNull ?: 0
+        val queuePos = session["seatSetupInfo"]?.jsonObject?.get("queuePosition")?.jsonPrimitive?.intOrNull
+        val conn0 = (session["connectionInfo"] as? JsonArray)?.firstOrNull()?.jsonObject
+        val resourcePath = conn0?.get("resourcePath")?.jsonPrimitive?.content.orEmpty()
+        val rawIp = conn0?.get("ip")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            ?: runCatching { URL(resourcePath).host }.getOrNull().orEmpty()
+        val sigUrl = resolveSignalingUrl(rawIp, resourcePath)
+        val hdrMode = ((session["monitorSettings"] as? JsonArray)?.firstOrNull()?.jsonObject)
+            ?.get("sdrHdrMode")?.jsonPrimitive?.intOrNull ?: 0
+
+        val iceArr = session["iceServerConfiguration"]?.jsonObject?.get("iceServers") as? JsonArray
+            ?: session["iceServers"] as? JsonArray
+            ?: conn0?.get("iceServers") as? JsonArray
+        val iceServers = iceArr?.mapNotNull { entry ->
+            val obj = entry.jsonObject
+            val urls = buildList {
+                obj["url"]?.jsonPrimitive?.content?.let(::add)
+                (obj["urls"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content }?.forEach(::add)
+            }
+            if (urls.isEmpty()) null else GfnIceServerConfig(
+                urls = urls,
+                username = obj["username"]?.jsonPrimitive?.content,
+                credential = obj["credential"]?.jsonPrimitive?.content
+            )
+        }.orEmpty()
+
+        return GfnSessionAllocation(
+            sessionId = sessionId,
+            status = status,
+            streamingBaseUrl = baseUrl.trimEnd('/'),
+            serverIp = rawIp,
+            signalingUrl = sigUrl,
+            queuePosition = queuePos,
+            acceptedSdrHdrMode = hdrMode,
+            isInQueue = status == 1 && (queuePos ?: 0) > 0,
+            iceServers = iceServers
+        )
+    }
+
+    suspend fun allocateSession(
+        client: OkHttpClient,
+        baseUrl: String,
+        token: String,
+        appId: String,
+        quality: StreamQualityConfig,
+        deviceId: String
+    ): GfnSessionAllocation = withContext(Dispatchers.IO) {
+        val (w, h) = quality.effectiveDimensions()
+        val sdrHdr = if (quality.preferHdr10) 2 else 0
+        val sessionId = UUID.randomUUID().toString()
+        val payload = JsonObject(
+            mapOf(
+                "sessionRequestData" to JsonObject(
+                    mapOf(
+                        "appId" to JsonPrimitive(appId),
+                        "clientIdentification" to JsonPrimitive("NVIDIA-PC"),
+                        "deviceHashId" to JsonPrimitive(deviceId),
+                        "clientVersion" to JsonPrimitive(GfnEndpoints.GFN_CLIENT_VERSION),
+                        "sdkVersion" to JsonPrimitive("1.0"),
+                        "streamerVersion" to JsonPrimitive(1),
+                        "clientPlatformName" to JsonPrimitive("windows"),
+                        "clientRequestMonitorSettings" to JsonArray(
+                            listOf(
+                                JsonObject(
+                                    mapOf(
+                                        "widthInPixels" to JsonPrimitive(w),
+                                        "heightInPixels" to JsonPrimitive(h),
+                                        "framesPerSecond" to JsonPrimitive(quality.targetFps),
+                                        "sdrHdrMode" to JsonPrimitive(sdrHdr)
+                                    )
+                                )
+                            )
+                        ),
+                        "useOps" to JsonPrimitive(true),
+                        "audioMode" to JsonPrimitive(2),
+                        "sdrHdrMode" to JsonPrimitive(sdrHdr),
+                        "accountLinked" to JsonPrimitive(true),
+                        "appLaunchMode" to JsonPrimitive(1),
+                        "metaData" to JsonArray(
+                            listOf(
+                                JsonObject(mapOf("key" to JsonPrimitive("SubSessionId"), "value" to JsonPrimitive(sessionId))),
+                                JsonObject(mapOf("key" to JsonPrimitive("streamerProbingMode"), "value" to JsonPrimitive("0")))
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        val url = "${baseUrl.trimEnd('/')}/v2/session"
+        val req = standardCloudMatchHeaders(Request.Builder().url(url), token, deviceId)
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (resp.code == 401) error("NVIDIA session expired (HTTP 401)")
+            if (!resp.isSuccessful) error("CloudMatch allocation failed (HTTP ${resp.code}): ${raw.take(140)}")
+            parseSessionAllocation(raw, baseUrl)
+        }
+    }
+
+    suspend fun pollSession(
+        client: OkHttpClient,
+        current: GfnSessionAllocation,
+        token: String,
+        deviceId: String
+    ): GfnSessionAllocation = withContext(Dispatchers.IO) {
+        val base = if (current.serverIp.isNotBlank()) "https://${current.serverIp}" else current.streamingBaseUrl
+        val req = standardCloudMatchHeaders(Request.Builder().url("$base/v2/session/${current.sessionId}"), token, deviceId)
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) error("CloudMatch poll failed (HTTP ${resp.code})")
+            parseSessionAllocation(raw, current.streamingBaseUrl)
+        }
+    }
+
+    suspend fun claimSession(
+        client: OkHttpClient,
+        current: GfnSessionAllocation,
+        appId: String,
+        token: String,
+        deviceId: String
+    ): GfnSessionAllocation = withContext(Dispatchers.IO) {
+        val base = if (current.serverIp.isNotBlank()) "https://${current.serverIp}" else current.streamingBaseUrl
+        val reqData = linkedMapOf(
+            "audioMode" to JsonPrimitive(2),
+            "sdrHdrMode" to JsonPrimitive(current.acceptedSdrHdrMode),
+            "clientVersion" to JsonPrimitive("30.0"),
+            "deviceHashId" to JsonPrimitive(deviceId),
+            "clientPlatformName" to JsonPrimitive("windows"),
+            "clientIdentification" to JsonPrimitive("GFN-PC"),
+            "streamerVersion" to JsonPrimitive(1),
+            "appLaunchMode" to JsonPrimitive(1),
+            "useOps" to JsonPrimitive(true),
+            "accountLinked" to JsonPrimitive(true)
+        )
+        appId.toLongOrNull()?.let { reqData["appId"] = JsonPrimitive(it) }
+        val payload = JsonObject(
+            mapOf(
+                "action" to JsonPrimitive(2),
+                "data" to JsonPrimitive("RESUME"),
+                "sessionRequestData" to JsonObject(reqData),
+                "metaData" to JsonArray(emptyList())
+            )
+        )
+        val url = "$base/v2/session/${current.sessionId}?keyboardLayout=en-US&languageCode=en_US"
+        val req = standardCloudMatchHeaders(Request.Builder().url(url), token, deviceId)
+            .put(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) error("CloudMatch claim failed (HTTP ${resp.code})")
+            parseSessionAllocation(raw, current.streamingBaseUrl)
+        }
+    }
+
+    suspend fun stopSession(
+        client: OkHttpClient,
+        current: GfnSessionAllocation,
+        token: String,
+        deviceId: String
+    ) = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = if (current.serverIp.isNotBlank()) "https://${current.serverIp}" else current.streamingBaseUrl
+            val req = standardCloudMatchHeaders(Request.Builder().url("$base/v2/session/${current.sessionId}"), token, deviceId)
+                .delete()
+                .build()
+            client.newCall(req).execute().close()
+        }
     }
 }
 

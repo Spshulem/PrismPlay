@@ -4,7 +4,10 @@ use prism_core::gfn::auth::{
     exchange_code_for_tokens, generate_pkce,
 };
 use prism_core::gfn::catalog::fetch_catalog;
-use prism_core::gfn::cloudmatch::{allocate_session, fetch_server_info};
+use prism_core::gfn::cloudmatch::{
+    allocate_session, claim_session, fetch_server_info, poll_session, stop_session,
+    GfnSessionAllocation,
+};
 use prism_core::gfn::input::encode_gamepad;
 use prism_core::gfn::sdp::{inject_bitrate_kbps, normalize_remote_offer, prefer_codec};
 use prism_core::gfn::GFNEndpoints;
@@ -12,9 +15,13 @@ use prism_core::models::{
     CatalogItem, GamepadInputState, ManualHostEntry, ProviderDescriptor, StreamQualityConfig,
     StreamVideoCodec,
 };
-use prism_core::network::send_wol;
+use prism_core::network::{discover_ps_consoles, query_moonlight_host, send_ps_wakeup, send_wol};
 use prism_core::storage::LocalStore;
-use prism_core::xbox::{poll_device_code_sign_in, start_device_code_sign_in};
+use prism_core::xbox::{
+    acquire_streaming_context, exchange_ice, exchange_sdp, fetch_cloud_catalog, fetch_consoles,
+    poll_device_code_sign_in, poll_session_provisioned, start_device_code_sign_in, start_session,
+    XboxOffering,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -83,6 +90,7 @@ async fn main() {
     let store = LocalStore::default_store().expect("failed to initialize PrismPlay config dir");
     let client = reqwest::Client::builder()
         .user_agent(GFNEndpoints::USER_AGENT)
+        .danger_accept_invalid_certs(true)
         .build()
         .expect("failed to construct reqwest client");
 
@@ -140,6 +148,7 @@ async fn handle_rpc(
             "steamDeck": std::env::var("SteamDeck").as_deref() == Ok("1")
                 || std::env::var("GAMESCOPE_WAYLAND_DISPLAY").is_ok(),
             "gfnSignedIn": store.load_gfn_tokens().is_some(),
+            "xboxSignedIn": store.load_xbox_account().is_some(),
         })),
         "list_providers" => Ok(json!(ProviderDescriptor::all_descriptors())),
         "load_state" => {
@@ -152,7 +161,8 @@ async fn handle_rpc(
             }
             Ok(json!({
                 "state": state,
-                "gfnSignedIn": store.load_gfn_tokens().is_some()
+                "gfnSignedIn": store.load_gfn_tokens().is_some(),
+                "xboxSignedIn": store.load_xbox_account().is_some()
             }))
         }
         "save_quality" => {
@@ -224,7 +234,6 @@ async fn handle_rpc(
             )
             .map_err(|e| e.to_string())?;
 
-            // Allow returning the auth URL immediately if openOnly is set, or block awaiting loopback callback
             if params.get("awaitCallback").and_then(|v| v.as_bool()) == Some(false) {
                 return Ok(json!({ "authorizeUrl": auth_url, "redirectUri": redirect_uri }));
             }
@@ -299,6 +308,41 @@ async fn handle_rpc(
             .map_err(|e| e.to_string())?;
             Ok(json!(alloc))
         }
+        "gfn_poll_session" => {
+            let tokens = store
+                .load_gfn_tokens()
+                .ok_or_else(|| "Not signed in to GeForce NOW".to_string())?;
+            let current: GfnSessionAllocation =
+                serde_json::from_value(params.get("allocation").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let next = poll_session(client, &current, tokens.service_token())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(next))
+        }
+        "gfn_claim_session" => {
+            let tokens = store
+                .load_gfn_tokens()
+                .ok_or_else(|| "Not signed in to GeForce NOW".to_string())?;
+            let current: GfnSessionAllocation =
+                serde_json::from_value(params.get("allocation").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let app_id = params.get("appId").and_then(|v| v.as_str()).unwrap_or("");
+            let next = claim_session(client, &current, app_id, tokens.service_token())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(next))
+        }
+        "gfn_stop_session" => {
+            if let Some(tokens) = store.load_gfn_tokens() {
+                if let Ok(alloc) = serde_json::from_value::<GfnSessionAllocation>(
+                    params.get("allocation").cloned().unwrap_or(Value::Null),
+                ) {
+                    let _ = stop_session(client, &alloc, tokens.service_token()).await;
+                }
+            }
+            Ok(json!({ "stopped": true }))
+        }
         "gfn_munge_sdp" => {
             let sdp = params
                 .get("sdp")
@@ -348,7 +392,132 @@ async fn handle_rpc(
             let account = poll_device_code_sign_in(client, device_code)
                 .await
                 .map_err(|e| e.to_string())?;
+            store.save_xbox_account(&account).map_err(|e| e.to_string())?;
             Ok(json!(account))
+        }
+        "xbox_sign_out" => {
+            store.delete_xbox_account().map_err(|e| e.to_string())?;
+            Ok(json!({ "signedIn": false }))
+        }
+        "xbox_fetch_catalog" => {
+            let mut account = store
+                .load_xbox_account()
+                .ok_or_else(|| "Not signed in to Xbox".to_string())?;
+            let (ctx, dirty) = acquire_streaming_context(client, &mut account, XboxOffering::Xgpuweb)
+                .await
+                .map_err(|e| e.to_string())?;
+            if dirty {
+                let _ = store.save_xbox_account(&account);
+            }
+            let query = params.get("query").and_then(|v| v.as_str());
+            let items = fetch_cloud_catalog(client, &ctx, query)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(items))
+        }
+        "xbox_fetch_consoles" => {
+            let mut account = store
+                .load_xbox_account()
+                .ok_or_else(|| "Not signed in to Xbox".to_string())?;
+            let (ctx, dirty) = acquire_streaming_context(client, &mut account, XboxOffering::Xhome)
+                .await
+                .map_err(|e| e.to_string())?;
+            if dirty {
+                let _ = store.save_xbox_account(&account);
+            }
+            let items = fetch_consoles(client, &ctx)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!(items))
+        }
+        "xbox_start_session" => {
+            let mut account = store
+                .load_xbox_account()
+                .ok_or_else(|| "Not signed in to Xbox".to_string())?;
+            let is_remote = params.get("isRemote").and_then(|v| v.as_bool()) == Some(true);
+            let offering = if is_remote { XboxOffering::Xhome } else { XboxOffering::Xgpuweb };
+            let (ctx, dirty) = acquire_streaming_context(client, &mut account, offering)
+                .await
+                .map_err(|e| e.to_string())?;
+            if dirty {
+                let _ = store.save_xbox_account(&account);
+            }
+            let kind = if is_remote { "home" } else { "cloud" };
+            let title_id = params.get("titleId").and_then(|v| v.as_str());
+            let console_id = params.get("consoleId").and_then(|v| v.as_str());
+            let session_url = start_session(client, &ctx, kind, title_id, console_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            poll_session_provisioned(client, &ctx, &session_url)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "sessionUrl": session_url, "context": ctx }))
+        }
+        "xbox_exchange_sdp" => {
+            let ctx: prism_core::xbox::XboxStreamingContext =
+                serde_json::from_value(params.get("context").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let session_url = params
+                .get("sessionUrl")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing sessionUrl".to_string())?;
+            let offer_sdp = params
+                .get("offerSdp")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing offerSdp".to_string())?;
+            let answer_sdp = exchange_sdp(client, &ctx, session_url, offer_sdp)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "sdp": answer_sdp }))
+        }
+        "xbox_exchange_ice" => {
+            let ctx: prism_core::xbox::XboxStreamingContext =
+                serde_json::from_value(params.get("context").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())?;
+            let session_url = params
+                .get("sessionUrl")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing sessionUrl".to_string())?;
+            let candidates = params
+                .get("candidates")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let remote = exchange_ice(client, &ctx, session_url, candidates)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "candidates": remote }))
+        }
+        "discover_ps_consoles" => {
+            let timeout_ms = params.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(1400);
+            let consoles = discover_ps_consoles(timeout_ms).await;
+            Ok(json!(consoles))
+        }
+        "wake_ps_console" => {
+            let address = params
+                .get("address")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing address".to_string())?;
+            let credential_id = params
+                .get("credentialId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let is_ps5 = params.get("isPs5").and_then(|v| v.as_bool()).unwrap_or(true);
+            send_ps_wakeup(address, credential_id, is_ps5)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "sent": true }))
+        }
+        "moonlight_query_host" => {
+            let address = params
+                .get("address")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing address".to_string())?;
+            let port = params.get("port").and_then(|v| v.as_u64()).unwrap_or(47989) as u16;
+            let (info, apps) = query_moonlight_host(client, address, port)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "info": info, "apps": apps }))
         }
         "send_wol" => {
             let mac = params

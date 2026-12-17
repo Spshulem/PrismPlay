@@ -123,10 +123,21 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Stage release assets
+        run: |
+          mkdir -p release-assets
+          find artifacts -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.tar.gz' -o -name '*.exe' -o -name 'com.spencershulem.PrismPlay.yml' \) -exec cp -f {} release-assets/ \;
+          if [ -f artifacts/prismplay-android/debug/app-debug.apk ]; then
+            cp -f artifacts/prismplay-android/debug/app-debug.apk release-assets/PrismPlay-Android-debug.apk
+          else
+            find artifacts/prismplay-android -name '*debug*.apk' -exec cp -f {} release-assets/PrismPlay-Android-debug.apk \;
+          fi
+          if [ -f artifacts/prismplay-android/release/app-release-unsigned.apk ]; then
+            cp -f artifacts/prismplay-android/release/app-release-unsigned.apk release-assets/PrismPlay-Android-release-unsigned.apk
+          else
+            find artifacts/prismplay-android -name '*release*.apk' -exec cp -f {} release-assets/PrismPlay-Android-release-unsigned.apk \;
+          fi
+          ls -lh release-assets
       - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            artifacts/prismplay-linux-steamdeck/*.AppImage
-            artifacts/prismplay-linux-steamdeck/*.deb
-            artifacts/prismplay-windows/*.exe
-            artifacts/prismplay-android/*.apk
+          files: release-assets/*
