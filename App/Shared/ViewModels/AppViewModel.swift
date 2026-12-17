@@ -792,9 +792,11 @@ public final class AppViewModel {
         inputHub.controllerProfile = sessionQuality.controllerProfile
         isPresentingStream = true
         showVirtualGamepad = sessionQuality.enableVirtualGamepad
+        #if !os(macOS)
         if sessionQuality.enablePointerLock {
             inputHub.setPointerLocked(true)
         }
+        #endif
         #if os(iOS)
         if useExternalDisplayWhenConnected {
             externalDisplay.attach(renderer: renderer, targetFPS: sessionQuality.frameRate.rawValue)

@@ -19,6 +19,7 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
     public private(set) var hapticsEnabled = true
     public var controllerProfile = ControllerProfileConfig()
     public var onOverlayToggleChord: (@MainActor () -> Void)?
+    public var onPointerLockChanged: (@MainActor (Bool) -> Void)?
 
     public nonisolated var connectedGamepadCount: Int {
         stateLock.withLock { $0.controllerCount }
@@ -26,6 +27,7 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
 
     private struct CallbackStorage: Sendable {
         var controllerCount = 0
+        var pointerLocked = false
         var gamepadHandlers: [UUID: @Sendable (GamepadInputState) -> Void] = [:]
         var mouseHandlers: [UUID: @Sendable (MouseInputEvent) -> Void] = [:]
         var keyboardHandlers: [UUID: @Sendable (KeyboardInputEvent) -> Void] = [:]
@@ -35,8 +37,17 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
         let token: NSObjectProtocol
     }
 
+    #if os(macOS)
+    private struct MonitorBox: @unchecked Sendable {
+        let monitor: Any
+    }
+    #endif
+
     private nonisolated let stateLock = Mutex(CallbackStorage())
     private nonisolated let observerLock = Mutex<[ObserverBox]>([])
+    #if os(macOS)
+    private nonisolated let monitorLock = Mutex<MonitorBox?>(nil)
+    #endif
     private let hapticsEngine = ControllerHapticsEngine()
     private var pollTimer: Timer?
     private var lastEmittedStates: [Int: GamepadInputState] = [:]
@@ -56,6 +67,17 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
         for box in tokens {
             NotificationCenter.default.removeObserver(box.token)
         }
+        #if os(macOS)
+        if let box = monitorLock.withLock({ current -> MonitorBox? in
+            let copy = current
+            current = nil
+            return copy
+        }) {
+            DispatchQueue.main.async {
+                NSEvent.removeMonitor(box.monitor)
+            }
+        }
+        #endif
     }
 
     public func setHapticsEnabled(_ enabled: Bool) {
@@ -66,7 +88,9 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
     }
 
     public func setPointerLocked(_ locked: Bool) {
+        guard locked != isPointerLocked else { return }
         isPointerLocked = locked
+        stateLock.withLock { $0.pointerLocked = locked }
         #if os(macOS)
         if locked {
             CGAssociateMouseAndMouseCursorPosition(0)
@@ -76,6 +100,7 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
             NSCursor.unhide()
         }
         #endif
+        onPointerLockChanged?(locked)
     }
 
     public func injectVirtualGamepadState(_ state: GamepadInputState) {
@@ -249,6 +274,48 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
             added.append(ObserverBox(token: token))
         }
         observerLock.withLock { $0.append(contentsOf: added) }
+        #if os(macOS)
+        let releaseNames: [NSNotification.Name] = [
+            NSApplication.didResignActiveNotification,
+            NSWindow.didResignKeyNotification,
+        ]
+        var releaseTokens: [ObserverBox] = []
+        for name in releaseNames {
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.setPointerLocked(false)
+                }
+            }
+            releaseTokens.append(ObserverBox(token: token))
+        }
+        observerLock.withLock { $0.append(contentsOf: releaseTokens) }
+
+        if monitorLock.withLock({ $0 == nil }) {
+            let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                let isCtrlOpt = flags.contains(.control) && flags.contains(.option)
+                let isOptEsc = event.type == .keyDown && event.keyCode == 53 && flags.contains(.option)
+                let isCmdShiftL = event.type == .keyDown
+                    && event.keyCode == 37
+                    && flags.contains(.command)
+                    && flags.contains(.shift)
+                if isCtrlOpt || isOptEsc || isCmdShiftL {
+                    let released = MainActor.assumeIsolated { () -> Bool in
+                        guard let self, self.isPointerLocked else { return false }
+                        self.setPointerLocked(false)
+                        return true
+                    }
+                    if released {
+                        return nil
+                    }
+                }
+                return event
+            }
+            if let monitor {
+                monitorLock.withLock { $0 = MonitorBox(monitor: monitor) }
+            }
+        }
+        #endif
         #if os(macOS) || os(visionOS) || os(iOS)
         GCController.shouldMonitorBackgroundEvents = true
         #endif
@@ -277,23 +344,42 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
         if let mouse = GCMouse.current?.mouseInput {
             mouse.mouseMovedHandler = { [weak self] _, dx, dy in
                 guard let self else { return }
+                #if os(macOS)
+                guard self.stateLock.withLock({ $0.pointerLocked }) else { return }
+                #endif
                 let clampedX = Int16(clamping: Int(dx.rounded()))
                 let clampedY = Int16(clamping: Int(-dy.rounded()))
                 self.emitMouseEvent(.relativeMove(dx: clampedX, dy: clampedY))
             }
             mouse.leftButton.pressedChangedHandler = { [weak self] _, _, pressed in
-                self?.emitMouseEvent(.button(index: 1, isDown: pressed))
+                guard let self else { return }
+                #if os(macOS)
+                guard self.stateLock.withLock({ $0.pointerLocked }) else { return }
+                #endif
+                self.emitMouseEvent(.button(index: 1, isDown: pressed))
             }
             mouse.rightButton?.pressedChangedHandler = { [weak self] _, _, pressed in
-                self?.emitMouseEvent(.button(index: 2, isDown: pressed))
+                guard let self else { return }
+                #if os(macOS)
+                guard self.stateLock.withLock({ $0.pointerLocked }) else { return }
+                #endif
+                self.emitMouseEvent(.button(index: 2, isDown: pressed))
             }
             mouse.middleButton?.pressedChangedHandler = { [weak self] _, _, pressed in
-                self?.emitMouseEvent(.button(index: 3, isDown: pressed))
+                guard let self else { return }
+                #if os(macOS)
+                guard self.stateLock.withLock({ $0.pointerLocked }) else { return }
+                #endif
+                self.emitMouseEvent(.button(index: 3, isDown: pressed))
             }
             mouse.scroll.yAxis.valueChangedHandler = { [weak self] _, value in
+                guard let self else { return }
+                #if os(macOS)
+                guard self.stateLock.withLock({ $0.pointerLocked }) else { return }
+                #endif
                 let delta = Int16(clamping: Int((value * 120).rounded()))
                 if delta != 0 {
-                    self?.emitMouseEvent(.wheel(deltaY: delta))
+                    self.emitMouseEvent(.wheel(deltaY: delta))
                 }
             }
         }
@@ -308,6 +394,18 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
                     || input.button(forKeyCode: .rightAlt)?.isPressed == true
                 let cmd = input.button(forKeyCode: .leftGUI)?.isPressed == true
                     || input.button(forKeyCode: .rightGUI)?.isPressed == true
+
+                #if os(macOS)
+                if pressed && ((ctrl && alt) || (alt && keyCode == .escape) || (cmd && shift && keyCode == .keyL)) {
+                    let locked = self?.stateLock.withLock { $0.pointerLocked } ?? false
+                    if locked {
+                        Task { @MainActor [weak self] in
+                            self?.setPointerLocked(false)
+                        }
+                        return
+                    }
+                }
+                #endif
 
                 self?.emitKeyboardEvent(KeyboardInputEvent(
                     hidUsageCode: UInt16(clamping: keyCode.rawValue),

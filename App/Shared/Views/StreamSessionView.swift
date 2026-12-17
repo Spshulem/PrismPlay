@@ -12,6 +12,7 @@ public struct StreamSessionView: View {
     @FocusState private var softKeyboardFocused: Bool
     @State private var showVisionSpatialPopover = false
     @State private var visionControllerLocked = false
+    @State private var showPointerLockBanner = false
 
     public init(model: AppViewModel) {
         self.model = model
@@ -48,6 +49,12 @@ public struct StreamSessionView: View {
                     .ignoresSafeArea()
                     #if os(visionOS)
                     .hoverEffectDisabled(visionControllerLocked)
+                    #elseif os(macOS)
+                    .onTapGesture {
+                        if activeQuality.enablePointerLock && !model.inputHub.isPointerLocked && !model.isSelfTestActive {
+                            model.inputHub.setPointerLocked(true)
+                        }
+                    }
                     #endif
             } else {
                 ContentUnavailableView("Metal Renderer Unavailable", systemImage: "exclamationmark.triangle")
@@ -78,6 +85,27 @@ public struct StreamSessionView: View {
             if !model.isSelfTestActive {
                 sessionStatusOverlay
             }
+
+            #if os(macOS)
+            if showPointerLockBanner {
+                VStack {
+                    HStack(spacing: 8) {
+                        Image(systemName: "cursorarrow.click.2")
+                            .foregroundStyle(Color.accentColor)
+                        Text("Mouse Captured · Press ⌃⌥ (Ctrl+Option), ⌥Esc, or ⌘⇧L to release")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .prismGlassCard(cornerRadius: 999)
+                    .padding(.top, topOverlayHeight + 14)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+            #endif
 
             VStack {
                 if controlsVisible {
@@ -209,6 +237,14 @@ public struct StreamSessionView: View {
             #else
             revealControls()
             #endif
+            model.inputHub.onPointerLockChanged = { locked in
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showPointerLockBanner = locked
+                }
+                if !locked {
+                    revealControls()
+                }
+            }
             model.inputHub.onOverlayToggleChord = {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     #if os(visionOS)
@@ -225,6 +261,15 @@ public struct StreamSessionView: View {
         }
         .onDisappear {
             model.inputHub.onOverlayToggleChord = nil
+            model.inputHub.onPointerLockChanged = nil
+        }
+        .task(id: showPointerLockBanner) {
+            guard showPointerLockBanner else { return }
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                showPointerLockBanner = false
+            }
         }
         .task(id: "\(controlsVisible)|\(lastInteractionTime.timeIntervalSinceReferenceDate)|\(activeQuality.controllerProfile.autoHideControlsSeconds)|\(showSoftKeyboardBar)|\(model.isSelfTestActive)") {
             let delay = activeQuality.controllerProfile.autoHideControlsSeconds
@@ -536,6 +581,21 @@ public struct StreamSessionView: View {
                 }
                 .prismSecondaryGlassButton()
                 .help("Toggle Virtual Gamepad")
+                #endif
+
+                #if os(macOS)
+                Button {
+                    model.inputHub.setPointerLocked(!model.inputHub.isPointerLocked)
+                    revealControls()
+                } label: {
+                    Label(
+                        model.inputHub.isPointerLocked ? "Release Mouse (⌃⌥)" : "Lock Mouse (⌘⇧L)",
+                        systemImage: model.inputHub.isPointerLocked ? "lock.open.fill" : "cursorarrow.click.2"
+                    )
+                    .font(.caption.weight(.semibold))
+                }
+                .prismSecondaryGlassButton()
+                .help("Capture mouse for games (press Ctrl+Option, Option+Esc, or Cmd+Shift+L to escape)")
                 #endif
 
                 Menu {
