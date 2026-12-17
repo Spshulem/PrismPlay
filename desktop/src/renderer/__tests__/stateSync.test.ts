@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import type { CatalogItem } from '../types';
 import { buildGfnPeerSignInUrl } from '../streaming/gfnWebRTC';
 import {
+  decodeXboxVibration,
+  encodeGfnGamepad,
+  encodeGfnKeyboard,
+  encodeGfnMouseEvent,
+  encodeGfnTextSequence,
+  encodeXboxGamepadReport
+} from '../streaming/inputCodecs';
+import {
   applyGameProfile,
   classifyNetworkHealth,
   defaultQualityForPlatform,
@@ -108,5 +116,51 @@ describe('PrismPlay Desktop stateSync & Steam Deck presets', () => {
     expect(domCodeToHidUsage('KeyW')).toBe(0x1a);
     expect(domCodeToHidUsage('Enter')).toBe(0x28);
     expect(domCodeToHidUsage('Slash')).toBe(0x38);
+  });
+
+  it('encodes zero-IPC GFN and Xbox binary input matching Rust wire formats', () => {
+    const state = {
+      controllerIndex: 0,
+      buttons: 0x1000,
+      leftTrigger: 1.0,
+      rightTrigger: 0.5,
+      leftStickX: 0.5,
+      leftStickY: -0.5,
+      rightStickX: 0.0,
+      rightStickY: 1.0
+    };
+    const v2 = encodeGfnGamepad(state, 1, 2, 123_456);
+    expect(v2.length).toBe(38);
+    expect(new DataView(v2.buffer).getUint32(0, true)).toBe(12);
+    expect(v2[14]).toBe(255);
+    expect(v2[26]).toBe(0x55);
+
+    const v3 = encodeGfnGamepad(state, 42, 3, 987_654);
+    expect(v3.length).toBe(54);
+    expect(v3[0]).toBe(0x23);
+    expect(v3[9]).toBe(0x26);
+    expect(v3[13]).toBe(0x21);
+    expect(new DataView(v3.buffer).getUint16(14, false)).toBe(38);
+
+    const mv = encodeGfnMouseEvent({ type: 'relativeMove', dx: 12, dy: -6 }, 3, 1_000);
+    expect(mv.length).toBe(34);
+    expect(mv[0]).toBe(0x23);
+
+    const kb = encodeGfnKeyboard(0x28, true, 0, 2, 2_000);
+    expect(kb.length).toBe(18);
+    expect(new DataView(kb.buffer).getUint16(4, false)).toBe(0x0d);
+    expect(new DataView(kb.buffer).getUint16(8, false)).toBe(0x1c);
+
+    const pkts = encodeGfnTextSequence('/p hi', true, true, 3, 10_000);
+    expect(pkts.length).toBe(14);
+
+    const xbox = encodeXboxGamepadReport({ ...state, buttons: 0x1010 }, 7, 1234.5);
+    expect(xbox.length).toBe(38);
+    expect(new DataView(xbox.buffer).getUint16(16, true)).toBe(0x0014);
+
+    const vib = decodeXboxVibration(new Uint8Array([128, 0, 1, 0, 80, 40, 20, 10, 250, 0]));
+    expect(vib).not.toBeNull();
+    expect(vib!.leftMotor).toBeCloseTo(0.8, 2);
+    expect(vib!.durationSeconds).toBeCloseTo(0.25, 2);
   });
 });

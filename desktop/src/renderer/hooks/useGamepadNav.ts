@@ -26,7 +26,7 @@ export function useGamepadNav(callbacks: GamepadNavCallbacks): GamepadStatus {
   const cbRef = useRef(callbacks);
   cbRef.current = callbacks;
 
-  const [status, setStatus] = useState<GamepadStatus>({
+  const initialStatus: GamepadStatus = {
     connected: false,
     name: 'No Controller',
     activeMask: 0,
@@ -36,7 +36,9 @@ export function useGamepadNav(callbacks: GamepadNavCallbacks): GamepadStatus {
     rightStickY: 0,
     leftTrigger: 0,
     rightTrigger: 0
-  });
+  };
+  const [status, setStatus] = useState<GamepadStatus>(initialStatus);
+  const lastStatusRef = useRef<GamepadStatus>(initialStatus);
 
   useEffect(() => {
     let rafId = 0;
@@ -92,33 +94,66 @@ export function useGamepadNav(callbacks: GamepadNavCallbacks): GamepadStatus {
 
     const tick = (now: number) => {
       const pads = navigator.getGamepads?.() ?? [];
-      const pad = Array.from(pads).find((p): p is Gamepad => Boolean(p && p.connected));
+      let pad: Gamepad | undefined;
+      for (let i = 0; i < pads.length; i++) {
+        const candidate = pads[i];
+        if (candidate && candidate.connected) {
+          pad = candidate;
+          break;
+        }
+      }
 
       if (pad) {
+        const btns = pad.buttons;
         let mask = 0;
-        const pressedNow = pad.buttons.map((b) => b.pressed);
-        pressedNow.forEach((p, idx) => {
-          if (p) mask |= 1 << Math.min(idx, 15);
-        });
+        const pressedNow: boolean[] = new Array(btns.length);
+        for (let idx = 0; idx < btns.length; idx++) {
+          const pressed = Boolean(btns[idx]?.pressed);
+          pressedNow[idx] = pressed;
+          if (pressed) mask |= 1 << Math.min(idx, 15);
+        }
 
-        const lx = pad.axes[0] ?? 0;
-        const ly = pad.axes[1] ?? 0;
-        const rx = pad.axes[2] ?? 0;
-        const ry = pad.axes[3] ?? 0;
-        const lt = pad.buttons[6]?.value ?? 0;
-        const rt = pad.buttons[7]?.value ?? 0;
+        const q = (v: number) => Math.round(v * 50) / 50;
+        const rawLx = pad.axes[0] ?? 0;
+        const rawLy = pad.axes[1] ?? 0;
+        const rawRx = pad.axes[2] ?? 0;
+        const rawRy = pad.axes[3] ?? 0;
+        const name = pad.id.split('(')[0].trim() || 'Controller';
+        const prev = lastStatusRef.current;
 
-        setStatus({
-          connected: true,
-          name: pad.id.split('(')[0].trim() || 'Controller',
-          activeMask: mask,
-          leftStickX: Math.abs(lx) > 0.08 ? lx : 0,
-          leftStickY: Math.abs(ly) > 0.08 ? ly : 0,
-          rightStickX: Math.abs(rx) > 0.08 ? rx : 0,
-          rightStickY: Math.abs(ry) > 0.08 ? ry : 0,
-          leftTrigger: lt,
-          rightTrigger: rt
-        });
+        const nextStatus: GamepadStatus = cbRef.current.disabled
+          ? {
+              ...prev,
+              connected: true,
+              name,
+              activeMask: mask
+            }
+          : {
+              connected: true,
+              name,
+              activeMask: mask,
+              leftStickX: Math.abs(rawLx) > 0.08 ? q(rawLx) : 0,
+              leftStickY: Math.abs(rawLy) > 0.08 ? q(rawLy) : 0,
+              rightStickX: Math.abs(rawRx) > 0.08 ? q(rawRx) : 0,
+              rightStickY: Math.abs(rawRy) > 0.08 ? q(rawRy) : 0,
+              leftTrigger: q(btns[6]?.value ?? 0),
+              rightTrigger: q(btns[7]?.value ?? 0)
+            };
+
+        if (
+          prev.connected !== nextStatus.connected ||
+          prev.name !== nextStatus.name ||
+          prev.activeMask !== nextStatus.activeMask ||
+          prev.leftStickX !== nextStatus.leftStickX ||
+          prev.leftStickY !== nextStatus.leftStickY ||
+          prev.rightStickX !== nextStatus.rightStickX ||
+          prev.rightStickY !== nextStatus.rightStickY ||
+          prev.leftTrigger !== nextStatus.leftTrigger ||
+          prev.rightTrigger !== nextStatus.rightTrigger
+        ) {
+          lastStatusRef.current = nextStatus;
+          setStatus(nextStatus);
+        }
 
         if (!cbRef.current.disabled) {
           const edge = (idx: number) => Boolean(pressedNow[idx] && !prevButtons[idx]);
@@ -131,10 +166,10 @@ export function useGamepadNav(callbacks: GamepadNavCallbacks): GamepadStatus {
           if (edge(5)) cbRef.current.onNextSection?.();
           if (edge(9)) cbRef.current.onMenu?.();
 
-          const dUp = pressedNow[12] || ly < -0.55;
-          const dDown = pressedNow[13] || ly > 0.55;
-          const dLeft = pressedNow[14] || lx < -0.55;
-          const dRight = pressedNow[15] || lx > 0.55;
+          const dUp = pressedNow[12] || rawLy < -0.55;
+          const dDown = pressedNow[13] || rawLy > 0.55;
+          const dLeft = pressedNow[14] || rawLx < -0.55;
+          const dRight = pressedNow[15] || rawLx > 0.55;
 
           if (now - lastMoveTs > 175) {
             if (dUp) {
@@ -154,9 +189,16 @@ export function useGamepadNav(callbacks: GamepadNavCallbacks): GamepadStatus {
         }
         prevButtons = pressedNow;
       } else {
-        setStatus((prev) =>
-          prev.connected ? { ...prev, connected: false, name: 'No Controller', activeMask: 0 } : prev
-        );
+        if (lastStatusRef.current.connected) {
+          const disconnected: GamepadStatus = {
+            ...lastStatusRef.current,
+            connected: false,
+            name: 'No Controller',
+            activeMask: 0
+          };
+          lastStatusRef.current = disconnected;
+          setStatus(disconnected);
+        }
         prevButtons = [];
       }
 

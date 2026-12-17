@@ -3,6 +3,11 @@ import { Gamepad2, Maximize2, Mic, Send, ShieldAlert, Sliders, X } from 'lucide-
 import { triggerDualRumble } from '../hooks/useGamepadNav';
 import { DirectWebCodecsSession } from '../streaming/directWebCodecs';
 import { GfnWebRTCSession, type LiveStreamMetrics } from '../streaming/gfnWebRTC';
+import {
+  extractGamepadInput,
+  GFN_GAMEPAD_BUTTON_MAP,
+  type BinaryGamepadInput
+} from '../streaming/inputCodecs';
 import { XboxWebRTCSession } from '../streaming/xboxWebRTC';
 import type {
   CatalogItem,
@@ -208,6 +213,10 @@ export const StreamSessionView: React.FC<Props> = ({
     let frameCount = 0;
     let windowStart = performance.now();
     let phase = 0;
+    let cachedW = 0;
+    let cachedH = 0;
+    let cachedBgGrad: CanvasGradient | null = null;
+    let cachedRampGrad: CanvasGradient | null = null;
 
     const draw = (now: number) => {
       frameCount++;
@@ -225,26 +234,43 @@ export const StreamSessionView: React.FC<Props> = ({
           const h = canvas.height;
           phase = (phase + 4) % w;
 
-          const grad = ctx.createLinearGradient(0, 0, w, h);
-          grad.addColorStop(0, '#07111f');
-          grad.addColorStop(0.5, '#0f2342');
-          grad.addColorStop(1, '#121329');
-          ctx.fillStyle = grad;
+          if (!cachedBgGrad || !cachedRampGrad || cachedW !== w || cachedH !== h) {
+            cachedW = w;
+            cachedH = h;
+            cachedBgGrad = ctx.createLinearGradient(0, 0, w, h);
+            cachedBgGrad.addColorStop(0, '#07111f');
+            cachedBgGrad.addColorStop(0.5, '#0f2342');
+            cachedBgGrad.addColorStop(1, '#121329');
+
+            cachedRampGrad = ctx.createLinearGradient(w * 0.1, 0, w * 0.9, 0);
+            cachedRampGrad.addColorStop(0, '#ef4444');
+            cachedRampGrad.addColorStop(0.33, '#22c55e');
+            cachedRampGrad.addColorStop(0.66, '#3b82f6');
+            cachedRampGrad.addColorStop(1, '#f8fafc');
+          }
+
+          ctx.fillStyle = cachedBgGrad;
           ctx.fillRect(0, 0, w, h);
 
           ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
           ctx.fillRect(phase, h * 0.25, 14, h * 0.5);
 
-          const ramp = ctx.createLinearGradient(w * 0.1, 0, w * 0.9, 0);
-          ramp.addColorStop(0, '#ef4444');
-          ramp.addColorStop(0.33, '#22c55e');
-          ramp.addColorStop(0.66, '#3b82f6');
-          ramp.addColorStop(1, '#f8fafc');
-          ctx.fillStyle = ramp;
+          ctx.fillStyle = cachedRampGrad;
           ctx.fillRect(w * 0.1, h * 0.8, w * 0.8, 18);
 
-          const cx = w * 0.5 + gamepad.leftStickX * 140;
-          const cy = h * 0.5 + gamepad.leftStickY * 140;
+          const pads = navigator.getGamepads?.() ?? [];
+          let stickX = 0;
+          let stickY = 0;
+          for (let i = 0; i < pads.length; i++) {
+            const p = pads[i];
+            if (p && p.connected) {
+              stickX = Math.abs(p.axes[0] ?? 0) > 0.08 ? p.axes[0] : 0;
+              stickY = Math.abs(p.axes[1] ?? 0) > 0.08 ? p.axes[1] : 0;
+              break;
+            }
+          }
+          const cx = w * 0.5 + stickX * 140;
+          const cy = h * 0.5 + stickY * 140;
           ctx.strokeStyle = '#34d399';
           ctx.lineWidth = 3;
           ctx.beginPath();
@@ -258,7 +284,7 @@ export const StreamSessionView: React.FC<Props> = ({
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [hasLiveVideo, hasDirectCanvasVideo, gamepad.leftStickX, gamepad.leftStickY]);
+  }, [hasLiveVideo, hasDirectCanvasVideo]);
 
   useEffect(() => {
     const chordMatched =
@@ -280,23 +306,40 @@ export const StreamSessionView: React.FC<Props> = ({
     const method =
       item.providerId === 'moonlight' ? 'moonlight_encode_gamepad' : 'ps_encode_dualsense';
     let seq = 1;
+    let lastState: BinaryGamepadInput | null = null;
+    let lastSentMs = 0;
     const id = window.setInterval(() => {
+      const pads = navigator.getGamepads?.() ?? [];
+      let pad: Gamepad | undefined;
+      for (let i = 0; i < pads.length; i++) {
+        const candidate = pads[i];
+        if (candidate && candidate.connected) {
+          pad = candidate;
+          break;
+        }
+      }
+      if (!pad) return;
+      const state = extractGamepadInput(pad, GFN_GAMEPAD_BUTTON_MAP);
+      const now = performance.now();
+      const changed =
+        !lastState ||
+        lastState.buttons !== state.buttons ||
+        lastState.leftTrigger !== state.leftTrigger ||
+        lastState.rightTrigger !== state.rightTrigger ||
+        lastState.leftStickX !== state.leftStickX ||
+        lastState.leftStickY !== state.leftStickY ||
+        lastState.rightStickX !== state.rightStickX ||
+        lastState.rightStickY !== state.rightStickY;
+      if (!changed && now - lastSentMs < 100) return;
+      lastState = state;
+      lastSentMs = now;
       void window.prism?.rpc(method, {
         sequence: seq++,
-        state: {
-          controllerIndex: 0,
-          buttons: gamepad.activeMask,
-          leftTrigger: gamepad.leftTrigger,
-          rightTrigger: gamepad.rightTrigger,
-          leftStickX: gamepad.leftStickX,
-          leftStickY: gamepad.leftStickY,
-          rightStickX: gamepad.rightStickX,
-          rightStickY: gamepad.rightStickY
-        }
+        state
       });
     }, 16);
     return () => clearInterval(id);
-  }, [item, gamepad]);
+  }, [item, gamepad.connected]);
 
   useEffect(() => {
     if (selfTestMode || !item) return;

@@ -287,7 +287,7 @@ mod tests {
 }
 
 pub async fn start_video_relay(listen_port: u16) -> Result<String, MoonlightError> {
-    let (ws_url, tx) = crate::ws_relay::spawn_loopback_ws_relay()
+    let (ws_url, relay) = crate::ws_relay::spawn_loopback_ws_relay()
         .await
         .map_err(|e| MoonlightError::Io(e.to_string()))?;
     let udp = tokio::net::UdpSocket::bind(format!("0.0.0.0:{listen_port}"))
@@ -305,7 +305,7 @@ pub async fn start_video_relay(listen_port: u16) -> Result<String, MoonlightErro
                 }
                 frame_buf.extend_from_slice(payload);
                 if pkt.marker && !frame_buf.is_empty() {
-                    let _ = tx.send(frame_buf.clone());
+                    relay.send_frame(&frame_buf);
                     frame_buf.clear();
                 }
             }

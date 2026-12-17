@@ -1,4 +1,14 @@
 import type { StreamQualityConfig } from '../types';
+import {
+  encodeGfnGamepad,
+  encodeGfnKeyboard,
+  encodeGfnMouseEvent,
+  encodeGfnTextSequence,
+  extractGamepadInput,
+  GFN_GAMEPAD_BUTTON_MAP,
+  type BinaryGamepadInput,
+  type GfnMouseEvent
+} from './inputCodecs';
 
 export interface GfnIceServerConfig {
   urls: string[];
@@ -61,6 +71,7 @@ export class GfnWebRTCSession {
   private remotePeerId = 1;
   private protocolVersion = 3;
   private seq = 1;
+  private readonly inputScratch = new Uint8Array(64);
   private readonly peerName = `peer-${Math.floor(Math.random() * 1e9)}`;
 
   constructor(
@@ -255,40 +266,43 @@ export class GfnWebRTCSession {
         }
       }
     };
+    let lastState: BinaryGamepadInput | null = null;
+    let lastSentMs = 0;
     this.inputTimer = window.setInterval(() => {
-      if (ch.readyState !== 'open' || !window.prism) return;
+      if (ch.readyState !== 'open') return;
       const pads = navigator.getGamepads?.() ?? [];
-      const pad = Array.from(pads).find((p): p is Gamepad => Boolean(p && p.connected));
-      if (!pad) return;
-      let buttons = 0;
-      const map: [number, number][] = [
-        [0, 0x1000], [1, 0x2000], [2, 0x4000], [3, 0x8000],
-        [4, 0x0100], [5, 0x0200], [8, 0x0020], [9, 0x0010],
-        [10, 0x0040], [11, 0x0080], [12, 0x0001], [13, 0x0002],
-        [14, 0x0004], [15, 0x0008]
-      ];
-      for (const [idx, bit] of map) {
-        if (pad.buttons[idx]?.pressed) buttons |= bit;
+      let pad: Gamepad | undefined;
+      for (let i = 0; i < pads.length; i++) {
+        const candidate = pads[i];
+        if (candidate && candidate.connected) {
+          pad = candidate;
+          break;
+        }
       }
+      if (!pad) return;
+      const state = extractGamepadInput(pad, GFN_GAMEPAD_BUTTON_MAP);
+      const now = performance.now();
+      const changed =
+        !lastState ||
+        lastState.buttons !== state.buttons ||
+        lastState.leftTrigger !== state.leftTrigger ||
+        lastState.rightTrigger !== state.rightTrigger ||
+        lastState.leftStickX !== state.leftStickX ||
+        lastState.leftStickY !== state.leftStickY ||
+        lastState.rightStickX !== state.rightStickX ||
+        lastState.rightStickY !== state.rightStickY;
+      if (!changed && now - lastSentMs < 100) return;
+      lastState = state;
+      lastSentMs = now;
       this.seq = (this.seq + 1) & 0xffff;
-      void window.prism
-        .rpc<{ bytes: number[] }>('gfn_encode_gamepad', {
-          sequence: this.seq,
-          protocolVersion: this.protocolVersion,
-          state: {
-            controllerIndex: 0,
-            buttons,
-            leftTrigger: pad.buttons[6]?.value ?? 0,
-            rightTrigger: pad.buttons[7]?.value ?? 0,
-            leftStickX: pad.axes[0] ?? 0,
-            leftStickY: pad.axes[1] ?? 0,
-            rightStickX: pad.axes[2] ?? 0,
-            rightStickY: pad.axes[3] ?? 0
-          }
-        })
-        .then(({ bytes }) => {
-          if (ch.readyState === 'open') ch.send(new Uint8Array(bytes));
-        });
+      const packet = encodeGfnGamepad(
+        state,
+        this.seq,
+        this.protocolVersion,
+        Math.round(now * 1000),
+        this.inputScratch
+      );
+      ch.send(packet);
     }, 16);
   }
 
@@ -343,30 +357,32 @@ export class GfnWebRTCSession {
     }, 1000);
   }
 
-  public sendMouseEvent(event: Record<string, unknown>): void {
+  public sendMouseEvent(event: GfnMouseEvent): void {
     const ch = this.inputChannel;
-    if (!ch || ch.readyState !== 'open' || !window.prism) return;
-    void window.prism
-      .rpc<{ bytes: number[] }>('gfn_encode_mouse', {
-        protocolVersion: this.protocolVersion,
-        event
-      })
-      .then(({ bytes }) => {
-        if (ch.readyState === 'open') ch.send(new Uint8Array(bytes));
-      });
+    if (!ch || ch.readyState !== 'open') return;
+    ch.send(
+      encodeGfnMouseEvent(
+        event,
+        this.protocolVersion,
+        Math.round(performance.now() * 1000),
+        this.inputScratch
+      )
+    );
   }
 
   public sendKeyboardEvent(keyCode: number, isDown: boolean, modifiers: number): void {
     const ch = this.inputChannel;
-    if (!ch || ch.readyState !== 'open' || !window.prism) return;
-    void window.prism
-      .rpc<{ bytes: number[] }>('gfn_encode_keyboard', {
-        protocolVersion: this.protocolVersion,
-        event: { keyCode, isDown, modifiers }
-      })
-      .then(({ bytes }) => {
-        if (ch.readyState === 'open') ch.send(new Uint8Array(bytes));
-      });
+    if (!ch || ch.readyState !== 'open') return;
+    ch.send(
+      encodeGfnKeyboard(
+        keyCode,
+        isDown,
+        modifiers,
+        this.protocolVersion,
+        Math.round(performance.now() * 1000),
+        this.inputScratch
+      )
+    );
   }
 
   public async sendTextToChat(
@@ -375,16 +391,16 @@ export class GfnWebRTCSession {
     pressEnterAfter: boolean
   ): Promise<void> {
     const ch = this.inputChannel;
-    if (!ch || ch.readyState !== 'open' || !window.prism) return;
-    const { packets } = await window.prism.rpc<{ packets: number[][] }>('gfn_encode_text', {
+    if (!ch || ch.readyState !== 'open') return;
+    const packets = encodeGfnTextSequence(
       text,
       pressEnterBefore,
       pressEnterAfter,
-      protocolVersion: this.protocolVersion
-    });
+      this.protocolVersion
+    );
     for (const pkt of packets) {
       if (ch.readyState !== 'open') break;
-      ch.send(new Uint8Array(pkt));
+      ch.send(pkt);
       await new Promise((r) => setTimeout(r, 14));
     }
   }

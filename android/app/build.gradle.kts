@@ -12,8 +12,8 @@ android {
         applicationId = "com.spencershulem.prismplay"
         minSdk = 28
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.3"
+        versionCode = 4
+        versionName = "1.0.4"
     }
 
     val releaseKeystorePath = System.getenv("PRISM_KEYSTORE_PATH")?.takeIf { it.isNotBlank() && file(it).exists() }

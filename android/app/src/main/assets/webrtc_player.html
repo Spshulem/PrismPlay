@@ -167,12 +167,18 @@
           statsTimer = setInterval(function () { notifyStats(pc); }, 1000);
         };
 
-        window.PrismSendInputBytes = function (b64) {
-          if (!inputCh || inputCh.readyState !== 'open') return;
+        const inputScratch = new Uint8Array(128);
+        function sendB64Binary(ch, b64) {
+          if (!ch || ch.readyState !== 'open') return;
           const bin = atob(b64);
-          const arr = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-          inputCh.send(arr);
+          const len = bin.length;
+          const arr = len <= inputScratch.length ? inputScratch.subarray(0, len) : new Uint8Array(len);
+          for (let i = 0; i < len; i++) arr[i] = bin.charCodeAt(i);
+          ch.send(arr);
+        }
+
+        window.PrismSendInputBytes = function (b64) {
+          sendB64Binary(inputCh, b64);
         };
         window.PrismSendGamepadBytes = window.PrismSendInputBytes;
 
@@ -247,11 +253,7 @@
         };
 
         window.PrismSendXboxBinary = function (b64) {
-          if (!xboxInputCh || xboxInputCh.readyState !== 'open') return;
-          const bin = atob(b64);
-          const arr = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-          xboxInputCh.send(arr);
+          sendB64Binary(xboxInputCh, b64);
         };
 
         window.PrismStopStream = function () {

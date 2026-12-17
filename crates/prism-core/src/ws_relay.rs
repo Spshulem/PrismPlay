@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -86,7 +87,31 @@ fn encode_ws_binary_frame(payload: &[u8]) -> Vec<u8> {
     frame
 }
 
-async fn handle_ws_client(mut stream: TcpStream, mut rx: broadcast::Receiver<Vec<u8>>) {
+#[derive(Clone)]
+pub struct WsRelayBroadcaster {
+    tx: broadcast::Sender<Arc<Vec<u8>>>,
+}
+
+impl WsRelayBroadcaster {
+    pub fn receiver_count(&self) -> usize {
+        self.tx.receiver_count()
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Vec<u8>>> {
+        self.tx.subscribe()
+    }
+
+    pub fn send_frame(&self, payload: &[u8]) {
+        if self.tx.receiver_count() == 0 {
+            return;
+        }
+        let framed = Arc::new(encode_ws_binary_frame(payload));
+        let _ = self.tx.send(framed);
+    }
+}
+
+async fn handle_ws_client(mut stream: TcpStream, mut rx: broadcast::Receiver<Arc<Vec<u8>>>) {
+    let _ = stream.set_nodelay(true);
     let mut buf = [0u8; 2048];
     let Ok(n) = stream.read(&mut buf).await else {
         return;
@@ -111,28 +136,33 @@ async fn handle_ws_client(mut stream: TcpStream, mut rx: broadcast::Receiver<Vec
         return;
     }
 
-    while let Ok(frame) = rx.recv().await {
-        let encoded = encode_ws_binary_frame(&frame);
-        if stream.write_all(&encoded).await.is_err() {
-            break;
+    loop {
+        match rx.recv().await {
+            Ok(framed) => {
+                if stream.write_all(&framed).await.is_err() {
+                    break;
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => break,
         }
     }
 }
 
-pub async fn spawn_loopback_ws_relay() -> std::io::Result<(String, broadcast::Sender<Vec<u8>>)> {
+pub async fn spawn_loopback_ws_relay() -> std::io::Result<(String, WsRelayBroadcaster)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
-    let (tx, _) = broadcast::channel::<Vec<u8>>(64);
-    let tx_clone = tx.clone();
+    let (tx, _) = broadcast::channel::<Arc<Vec<u8>>>(64);
+    let broadcaster = WsRelayBroadcaster { tx: tx.clone() };
 
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            let rx = tx_clone.subscribe();
+            let rx = tx.subscribe();
             tokio::spawn(handle_ws_client(stream, rx));
         }
     });
 
-    Ok((format!("ws://127.0.0.1:{port}"), tx))
+    Ok((format!("ws://127.0.0.1:{port}"), broadcaster))
 }
 
 #[cfg(test)]
@@ -149,5 +179,19 @@ mod tests {
         assert_eq!(frame[0], 0x82);
         assert_eq!(frame[1], 5);
         assert_eq!(&frame[2..], &[0, 0, 0, 1, 0x67]);
+    }
+
+    #[test]
+    fn broadcaster_skips_when_idle_and_shares_framed_arc_when_subscribed() {
+        let (tx, _) = broadcast::channel::<Arc<Vec<u8>>>(4);
+        let broadcaster = WsRelayBroadcaster { tx };
+        assert_eq!(broadcaster.receiver_count(), 0);
+        broadcaster.send_frame(&[1, 2, 3]);
+
+        let mut rx = broadcaster.subscribe();
+        assert_eq!(broadcaster.receiver_count(), 1);
+        broadcaster.send_frame(&[0xAA, 0xBB]);
+        let received = rx.try_recv().expect("framed payload received");
+        assert_eq!(&*received, &[0x82, 2, 0xAA, 0xBB]);
     }
 }

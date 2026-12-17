@@ -78,38 +78,44 @@ impl PsTakionAvHeader {
     }
 }
 
+const fn build_gf_tables() -> ([u8; 512], [u8; 256]) {
+    let mut exp = [0u8; 512];
+    let mut log = [0u8; 256];
+    let mut x: usize = 1;
+    let mut i = 0;
+    while i < 255 {
+        exp[i] = x as u8;
+        log[x] = i as u8;
+        x <<= 1;
+        if x >= 256 {
+            x ^= 0x11D;
+        }
+        i += 1;
+    }
+    let mut j = 255;
+    while j < 512 {
+        exp[j] = exp[j - 255];
+        j += 1;
+    }
+    (exp, log)
+}
+
+const GF_TABLES: ([u8; 512], [u8; 256]) = build_gf_tables();
+
 pub struct PsGf256;
 
 impl PsGf256 {
-    fn tables() -> ([u8; 512], [u8; 256]) {
-        let mut exp = [0u8; 512];
-        let mut log = [0u8; 256];
-        let mut x: usize = 1;
-        for i in 0..255 {
-            exp[i] = x as u8;
-            log[x] = i as u8;
-            x <<= 1;
-            if x >= 256 {
-                x ^= 0x11D;
-            }
-        }
-        for i in 255..512 {
-            exp[i] = exp[i - 255];
-        }
-        (exp, log)
-    }
-
     pub fn multiply(a: u8, b: u8) -> u8 {
         if a == 0 || b == 0 {
             return 0;
         }
-        let (exp, log) = Self::tables();
+        let (exp, log) = (&GF_TABLES.0, &GF_TABLES.1);
         exp[log[a as usize] as usize + log[b as usize] as usize]
     }
 
     pub fn inverse(a: u8) -> u8 {
         assert_ne!(a, 0, "GF256 zero inverse");
-        let (exp, log) = Self::tables();
+        let (exp, log) = (&GF_TABLES.0, &GF_TABLES.1);
         exp[255 - log[a as usize] as usize]
     }
 
@@ -117,7 +123,7 @@ impl PsGf256 {
         if factor == 0 {
             return;
         }
-        let (exp, log) = Self::tables();
+        let (exp, log) = (&GF_TABLES.0, &GF_TABLES.1);
         let lf = log[factor as usize] as usize;
         for (d, &s) in dest.iter_mut().zip(src.iter()) {
             if s != 0 {
@@ -135,14 +141,12 @@ impl PsCauchyFec {
     }
 
     pub fn encode(units: &mut [Vec<u8>], source_count: usize, coding_count: usize) {
-        for i in 0..coding_count {
-            let len = units[source_count + i].len();
-            units[source_count + i].fill(0);
-            let mut acc = vec![0u8; len];
-            for (j, src) in units.iter().enumerate().take(source_count) {
-                PsGf256::multiply_add(&mut acc, src, Self::coefficient(i, j, coding_count));
+        let (sources, codings) = units.split_at_mut(source_count);
+        for (i, dst) in codings.iter_mut().enumerate().take(coding_count) {
+            dst.fill(0);
+            for (j, src) in sources.iter().enumerate() {
+                PsGf256::multiply_add(dst, src, Self::coefficient(i, j, coding_count));
             }
-            units[source_count + i] = acc;
         }
     }
 
@@ -208,7 +212,7 @@ impl PsCauchyFec {
 
         for (i, dst) in units.iter_mut().enumerate().take(source_count) {
             if !present[i] && rhs[i].len() == unit_len {
-                *dst = rhs[i].clone();
+                std::mem::swap(dst, &mut rhs[i]);
             }
         }
         true
@@ -320,7 +324,7 @@ mod tests {
 }
 
 pub async fn start_video_relay(listen_port: u16) -> Result<String, PlayStationError> {
-    let (ws_url, tx) = crate::ws_relay::spawn_loopback_ws_relay()
+    let (ws_url, relay) = crate::ws_relay::spawn_loopback_ws_relay()
         .await
         .map_err(|e| PlayStationError::Transport(e.to_string()))?;
     let udp = UdpSocket::bind(format!("0.0.0.0:{listen_port}"))
@@ -335,7 +339,7 @@ pub async fn start_video_relay(listen_port: u16) -> Result<String, PlayStationEr
             if let Some(hdr) = PsTakionAvHeader::parse(&buf[..n]) {
                 if hdr.is_video {
                     if hdr.frame_index != cur_frame && !frame_buf.is_empty() {
-                        let _ = tx.send(frame_buf.clone());
+                        relay.send_frame(&frame_buf);
                         frame_buf.clear();
                     }
                     cur_frame = hdr.frame_index;

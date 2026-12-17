@@ -226,8 +226,12 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
 
     private let metricsHandlerLock = Mutex<(@Sendable (StreamMetrics) -> Void)?>(nil)
     private let metricsLock = Mutex<StreamMetrics>(StreamMetrics())
-    private var frameTimestamps: [CFTimeInterval] = []
+    private var fpsRing = ContiguousArray<CFTimeInterval>(repeating: 0, count: 256)
+    private var fpsRingHead: Int = 0
+    private var fpsRingCount: Int = 0
     private var lastMetricsEmit: CFTimeInterval = 0
+    private let renderPassDescriptor = MTLRenderPassDescriptor()
+    private let intermediatePassDescriptor = MTLRenderPassDescriptor()
 
     #if canImport(MetalFX) && !os(tvOS)
     private var spatialScaler: MTLFXSpatialScaler?
@@ -292,7 +296,7 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
     public func attach(metalLayer: CAMetalLayer) {
         metalLayer.device = device
         metalLayer.pixelFormat = .rgba16Float
-        metalLayer.framebufferOnly = false
+        metalLayer.framebufferOnly = true
         metalLayer.presentsWithTransaction = false
         #if !os(visionOS) && !os(tvOS)
         metalLayer.wantsExtendedDynamicRangeContent = true
@@ -367,7 +371,12 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
     public func resetVideoSurface() {
         mailbox.withLock { $0 = nil }
         metricsLock.withLock { $0 = StreamMetrics() }
-        frameTimestamps.removeAll()
+        fpsRingHead = 0
+        fpsRingCount = 0
+        lastMetricsEmit = 0
+        if let textureCache {
+            CVMetalTextureCacheFlush(textureCache, 0)
+        }
     }
 
     public func renderNextFrame(edrHeadroom: Double) {
@@ -431,7 +440,7 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             viewportWidth: Double(drawableSize.width),
             viewportHeight: Double(drawableSize.height)
         )
-        let rp = MTLRenderPassDescriptor()
+        let rp = renderPassDescriptor
         rp.colorAttachments[0].texture = drawable.texture
         rp.colorAttachments[0].loadAction = .clear
         rp.colorAttachments[0].storeAction = .store
@@ -509,6 +518,9 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             let clearColor = edge.transparentClear
                 ? MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
                 : MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+            let drawableLoadAction: MTLLoadAction = (!edge.transparentClear && Self.fillsDrawable(viewport, drawableSize: drawableSize))
+                ? .dontCare
+                : .clear
 
             #if canImport(MetalFX) && !os(tvOS)
             if quality.enableMetalFXUpscaling,
@@ -521,7 +533,7 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                    outputHeight: targetH
                )
             {
-                let rp = MTLRenderPassDescriptor()
+                let rp = intermediatePassDescriptor
                 rp.colorAttachments[0].texture = intermediate
                 rp.colorAttachments[0].loadAction = .dontCare
                 rp.colorAttachments[0].storeAction = .store
@@ -544,9 +556,9 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 scaler.outputTexture = upscaled
                 scaler.encode(commandBuffer: commandBuffer)
 
-                let blitRP = MTLRenderPassDescriptor()
+                let blitRP = renderPassDescriptor
                 blitRP.colorAttachments[0].texture = drawable.texture
-                blitRP.colorAttachments[0].loadAction = .clear
+                blitRP.colorAttachments[0].loadAction = drawableLoadAction
                 blitRP.colorAttachments[0].clearColor = clearColor
                 blitRP.colorAttachments[0].storeAction = .store
                 if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: blitRP) {
@@ -571,9 +583,9 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
             }
             #endif
 
-            let rp = MTLRenderPassDescriptor()
+            let rp = renderPassDescriptor
             rp.colorAttachments[0].texture = drawable.texture
-            rp.colorAttachments[0].loadAction = .clear
+            rp.colorAttachments[0].loadAction = drawableLoadAction
             rp.colorAttachments[0].clearColor = clearColor
             rp.colorAttachments[0].storeAction = .store
             guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: rp) else {
@@ -612,9 +624,11 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
                 viewportWidth: viewport.width,
                 viewportHeight: viewport.height
             )
-            let rp = MTLRenderPassDescriptor()
+            let rp = renderPassDescriptor
             rp.colorAttachments[0].texture = drawable.texture
-            rp.colorAttachments[0].loadAction = .clear
+            rp.colorAttachments[0].loadAction = (!edge.transparentClear && Self.fillsDrawable(viewport, drawableSize: drawableSize))
+                ? .dontCare
+                : .clear
             rp.colorAttachments[0].clearColor = edge.transparentClear
                 ? MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
                 : MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
@@ -707,6 +721,13 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         )
     }
 
+    private static func fillsDrawable(_ viewport: MTLViewport, drawableSize: CGSize) -> Bool {
+        viewport.originX <= 0.5
+            && viewport.originY <= 0.5
+            && viewport.width >= Double(drawableSize.width) - 0.5
+            && viewport.height >= Double(drawableSize.height) - 0.5
+    }
+
     private static func spatialEdgeParameters(
         quality: StreamQualityConfig,
         viewportWidth: Double,
@@ -797,10 +818,12 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
         let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
         let is10Bit = PrismVideoPixelFormat.isDirectMetalBiPlanar10Bit(fmt)
         let isFullRange = PrismVideoPixelFormat.isFullRange(fmt)
-        let ycbcrMatrixAttachment = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil) as? String
-        let isBT2020 = frame.colorSpace == .hdr10PQ
-            || frame.colorSpace == .hdrHLG
-            || ycbcrMatrixAttachment == (kCVImageBufferYCbCrMatrix_ITU_R_2020 as String)
+        let isBT2020: Bool = if frame.colorSpace == .hdr10PQ || frame.colorSpace == .hdrHLG {
+            true
+        } else {
+            (CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil) as? String)
+                == (kCVImageBufferYCbCrMatrix_ITU_R_2020 as String)
+        }
 
         let transferMode: Int32 = switch frame.colorSpace {
         case .hdr10PQ: 1
@@ -923,13 +946,20 @@ public nonisolated final class PrismMetalRenderer: NSObject, VideoFrameSink, @un
 
     private func recordRenderedFrame(width: Int, height: Int, is10Bit: Bool, isHDR: Bool, metalFX: Bool) {
         let now = CACurrentMediaTime()
-        frameTimestamps.append(now)
-        while let first = frameTimestamps.first, now - first > 1.0 {
-            frameTimestamps.removeFirst()
+        if fpsRingCount < 256 {
+            fpsRing[(fpsRingHead + fpsRingCount) & 255] = now
+            fpsRingCount += 1
+        } else {
+            fpsRing[fpsRingHead] = now
+            fpsRingHead = (fpsRingHead + 1) & 255
+        }
+        while fpsRingCount > 0 && (now - fpsRing[fpsRingHead]) > 1.0 {
+            fpsRingHead = (fpsRingHead + 1) & 255
+            fpsRingCount -= 1
         }
         guard now - lastMetricsEmit >= 0.25 else { return }
         lastMetricsEmit = now
-        let measuredFPS = Double(frameTimestamps.count)
+        let measuredFPS = Double(fpsRingCount)
         updateStreamMetrics { m in
             m.fps = measuredFPS
             m.width = width

@@ -34,9 +34,11 @@ use prism_core::xbox::{
     gamepad_changed_json, poll_device_code_sign_in, poll_session_provisioned,
     start_device_code_sign_in, start_session, XboxOffering,
 };
+use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
 
 #[derive(Deserialize)]
 struct RpcRequest {
@@ -99,7 +101,7 @@ async fn main() {
         std::process::exit(2);
     }
 
-    let store = LocalStore::default_store().expect("failed to initialize PrismPlay config dir");
+    let store = Arc::new(LocalStore::default_store().expect("failed to initialize PrismPlay config dir"));
     let client = reqwest::Client::builder()
         .user_agent(GFNEndpoints::USER_AGENT)
         .danger_accept_invalid_certs(true)
@@ -107,42 +109,69 @@ async fn main() {
         .expect("failed to construct reqwest client");
 
     let stdin = tokio::io::stdin();
-    let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(128);
+
+    let writer = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(line) = out_rx.recv().await {
+            if stdout.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+            if stdout.flush().await.is_err() {
+                break;
+            }
+        }
+    });
 
     while let Ok(Some(line)) = lines.next_line().await {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let resp = match serde_json::from_str::<RpcRequest>(trimmed) {
-            Ok(req) => match handle_rpc(&store, &client, &req.method, req.params).await {
-                Ok(result) => RpcResponse {
-                    id: req.id,
-                    ok: true,
-                    result: Some(result),
-                    error: None,
-                },
-                Err(err) => RpcResponse {
-                    id: req.id,
+        match serde_json::from_str::<RpcRequest>(trimmed) {
+            Ok(req) => {
+                let store = Arc::clone(&store);
+                let client = client.clone();
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let resp = match handle_rpc(&store, &client, &req.method, req.params).await {
+                        Ok(result) => RpcResponse {
+                            id: req.id,
+                            ok: true,
+                            result: Some(result),
+                            error: None,
+                        },
+                        Err(err) => RpcResponse {
+                            id: req.id,
+                            ok: false,
+                            result: None,
+                            error: Some(err),
+                        },
+                    };
+                    if let Ok(mut encoded) = serde_json::to_string(&resp) {
+                        encoded.push('\n');
+                        let _ = out_tx.send(encoded).await;
+                    }
+                });
+            }
+            Err(err) => {
+                let resp = RpcResponse {
+                    id: Value::Null,
                     ok: false,
                     result: None,
-                    error: Some(err),
-                },
-            },
-            Err(err) => RpcResponse {
-                id: Value::Null,
-                ok: false,
-                result: None,
-                error: Some(format!("Invalid JSON-RPC request: {err}")),
-            },
-        };
-        if let Ok(encoded) = serde_json::to_string(&resp) {
-            let _ = stdout.write_all(encoded.as_bytes()).await;
-            let _ = stdout.write_all(b"\n").await;
-            let _ = stdout.flush().await;
+                    error: Some(format!("Invalid JSON-RPC request: {err}")),
+                };
+                if let Ok(mut encoded) = serde_json::to_string(&resp) {
+                    encoded.push('\n');
+                    let _ = out_tx.send(encoded).await;
+                }
+            }
         }
     }
+
+    drop(out_tx);
+    let _ = writer.await;
 }
 
 async fn handle_rpc(

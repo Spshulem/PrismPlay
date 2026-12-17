@@ -112,7 +112,6 @@ fun StreamSessionScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val gamepad by inputHub.state.collectAsState()
     val controllerName by inputHub.controllerName.collectAsState()
     var sweepX by remember { mutableFloatStateOf(0f) }
     var measuredFps by remember { mutableIntStateOf(0) }
@@ -171,19 +170,21 @@ fun StreamSessionScreen(
 
     val menuChordMask1 = GamepadButtonBits.LEFT_SHOULDER or GamepadButtonBits.RIGHT_SHOULDER or GamepadButtonBits.START
     val menuChordMask2 = GamepadButtonBits.BACK or GamepadButtonBits.START
-    LaunchedEffect(gamepad.buttons) {
-        val hit = (gamepad.buttons and menuChordMask1) == menuChordMask1 ||
-            (gamepad.buttons and menuChordMask2) == menuChordMask2
-        if (hit) {
-            val now = System.currentTimeMillis()
-            if (now - lastChordMs > 600L) {
-                lastChordMs = now
-                showQuickMenu = !showQuickMenu
+    LaunchedEffect(inputHub) {
+        inputHub.state.collect { st ->
+            val hit = (st.buttons and menuChordMask1) == menuChordMask1 ||
+                (st.buttons and menuChordMask2) == menuChordMask2
+            if (hit) {
+                val now = System.currentTimeMillis()
+                if (now - lastChordMs > 600L) {
+                    lastChordMs = now
+                    showQuickMenu = !showQuickMenu
+                }
             }
         }
     }
 
-    if (!hasWebRtcPlayer) {
+    if (!hasWebRtcPlayer && !isDirectNativeVideo) {
         LaunchedEffect(Unit) {
             var frames = 0
             var windowStart = 0L
@@ -201,23 +202,30 @@ fun StreamSessionScreen(
                 }
             }
         }
-    } else {
+    } else if (hasWebRtcPlayer) {
         LaunchedEffect(sessionKey, webViewRef) {
             val view = webViewRef ?: return@LaunchedEffect
             var seq = 1
+            var lastSent: com.spencershulem.prismplay.core.GamepadInputState? = null
+            var lastSentMs = 0L
             while (isActive) {
                 val st = inputHub.state.value
-                if (xboxSession != null) {
-                    val pkt = XboxInputCodec.encodeGamepadReport(st, sequence = seq++)
-                    val b64 = Base64.encodeToString(pkt, Base64.NO_WRAP)
-                    view.evaluateJavascript(
-                        "window.PrismSendXboxBinary && window.PrismSendXboxBinary('$b64')",
-                        null
-                    )
-                } else {
-                    val encoded = GfnInputCodec.encodeGamepad(st, sequence = seq++)
-                    val b64 = Base64.encodeToString(encoded, Base64.NO_WRAP)
-                    view.evaluateJavascript("window.PrismSendInputBytes && window.PrismSendInputBytes('$b64')", null)
+                val now = System.currentTimeMillis()
+                if (st != lastSent || (now - lastSentMs) >= 100L) {
+                    lastSent = st
+                    lastSentMs = now
+                    if (xboxSession != null) {
+                        val pkt = XboxInputCodec.encodeGamepadReport(st, sequence = seq++)
+                        val b64 = Base64.encodeToString(pkt, Base64.NO_WRAP)
+                        view.evaluateJavascript(
+                            "window.PrismSendXboxBinary && window.PrismSendXboxBinary('$b64')",
+                            null
+                        )
+                    } else {
+                        val encoded = GfnInputCodec.encodeGamepad(st, sequence = seq++)
+                        val b64 = Base64.encodeToString(encoded, Base64.NO_WRAP)
+                        view.evaluateJavascript("window.PrismSendInputBytes && window.PrismSendInputBytes('$b64')", null)
+                    }
                 }
                 delay(16L)
             }
@@ -399,12 +407,19 @@ fun StreamSessionScreen(
                 }
             )
         } else {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawRect(
-                    brush = Brush.linearGradient(
-                        listOf(Color(0xFF07111F), Color(0xFF0E223D), Color(0xFF111326))
-                    )
+            val selfTestGamepad by inputHub.state.collectAsState()
+            val bgBrush = remember {
+                Brush.linearGradient(
+                    listOf(Color(0xFF07111F), Color(0xFF0E223D), Color(0xFF111326))
                 )
+            }
+            val rampBrush = remember {
+                Brush.horizontalGradient(
+                    listOf(Color.Red, Color.Green, Color.Blue, Color.White)
+                )
+            }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawRect(brush = bgBrush)
                 // 120Hz frame-pacing sweep bar
                 drawRect(
                     color = Color(0xFF38BDF8),
@@ -413,15 +428,13 @@ fun StreamSessionScreen(
                 )
                 // 10-bit gradient bar
                 drawRect(
-                    brush = Brush.horizontalGradient(
-                        listOf(Color.Red, Color.Green, Color.Blue, Color.White)
-                    ),
+                    brush = rampBrush,
                     topLeft = Offset(size.width * 0.1f, size.height * 0.82f),
                     size = Size(size.width * 0.8f, 22f)
                 )
                 // Live controller stick reticle
-                val cx = size.width * 0.5f + gamepad.leftStickX * 200f
-                val cy = size.height * 0.5f + gamepad.leftStickY * 200f
+                val cx = size.width * 0.5f + selfTestGamepad.leftStickX * 200f
+                val cy = size.height * 0.5f + selfTestGamepad.leftStickY * 200f
                 drawCircle(
                     color = Color(0xFF34D399),
                     radius = 36f,

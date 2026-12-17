@@ -31,6 +31,9 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
         var gamepadHandlers: [UUID: @Sendable (GamepadInputState) -> Void] = [:]
         var mouseHandlers: [UUID: @Sendable (MouseInputEvent) -> Void] = [:]
         var keyboardHandlers: [UUID: @Sendable (KeyboardInputEvent) -> Void] = [:]
+        var cachedGamepadHandlers: [@Sendable (GamepadInputState) -> Void] = []
+        var cachedMouseHandlers: [@Sendable (MouseInputEvent) -> Void] = []
+        var cachedKeyboardHandlers: [@Sendable (KeyboardInputEvent) -> Void] = []
     }
 
     private struct ObserverBox: @unchecked Sendable {
@@ -248,32 +251,50 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
 
     public nonisolated func addGamepadHandler(_ handler: @escaping @Sendable (GamepadInputState) -> Void) -> UUID {
         let id = UUID()
-        stateLock.withLock { $0.gamepadHandlers[id] = handler }
+        stateLock.withLock {
+            $0.gamepadHandlers[id] = handler
+            $0.cachedGamepadHandlers = Array($0.gamepadHandlers.values)
+        }
         return id
     }
 
     public nonisolated func removeGamepadHandler(_ id: UUID) {
-        _ = stateLock.withLock { $0.gamepadHandlers.removeValue(forKey: id) }
+        stateLock.withLock {
+            $0.gamepadHandlers.removeValue(forKey: id)
+            $0.cachedGamepadHandlers = Array($0.gamepadHandlers.values)
+        }
     }
 
     public nonisolated func addMouseHandler(_ handler: @escaping @Sendable (MouseInputEvent) -> Void) -> UUID {
         let id = UUID()
-        stateLock.withLock { $0.mouseHandlers[id] = handler }
+        stateLock.withLock {
+            $0.mouseHandlers[id] = handler
+            $0.cachedMouseHandlers = Array($0.mouseHandlers.values)
+        }
         return id
     }
 
     public nonisolated func removeMouseHandler(_ id: UUID) {
-        _ = stateLock.withLock { $0.mouseHandlers.removeValue(forKey: id) }
+        stateLock.withLock {
+            $0.mouseHandlers.removeValue(forKey: id)
+            $0.cachedMouseHandlers = Array($0.mouseHandlers.values)
+        }
     }
 
     public nonisolated func addKeyboardHandler(_ handler: @escaping @Sendable (KeyboardInputEvent) -> Void) -> UUID {
         let id = UUID()
-        stateLock.withLock { $0.keyboardHandlers[id] = handler }
+        stateLock.withLock {
+            $0.keyboardHandlers[id] = handler
+            $0.cachedKeyboardHandlers = Array($0.keyboardHandlers.values)
+        }
         return id
     }
 
     public nonisolated func removeKeyboardHandler(_ id: UUID) {
-        _ = stateLock.withLock { $0.keyboardHandlers.removeValue(forKey: id) }
+        stateLock.withLock {
+            $0.keyboardHandlers.removeValue(forKey: id)
+            $0.cachedKeyboardHandlers = Array($0.keyboardHandlers.values)
+        }
     }
 
     public nonisolated func triggerHaptics(_ command: HapticCommand) {
@@ -350,7 +371,6 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
         #endif
         GCController.startWirelessControllerDiscovery {}
         refreshDevices()
-        startPollingIfNeeded()
     }
 
     private func refreshDevices() {
@@ -365,9 +385,15 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
             }
         }
         if connectedControllers.isEmpty {
+            pollTimer?.invalidate()
+            pollTimer = nil
             lastEmittedStates.removeAll()
             lastEmitTimes.removeAll()
-            latestState = GamepadInputState()
+            if latestState != GamepadInputState() {
+                latestState = GamepadInputState()
+            }
+        } else {
+            startPollingIfNeeded()
         }
 
         if let mouse = GCMouse.current?.mouseInput {
@@ -451,7 +477,7 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
     private func startPollingIfNeeded() {
         guard pollTimer == nil else { return }
         let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.pollControllers()
             }
         }
@@ -465,7 +491,9 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
         for (idx, controller) in connectedControllers.prefix(4).enumerated() {
             let state = snapshot(controller: controller, index: idx)
             if idx == 0 {
-                latestState = state
+                if latestState != state {
+                    latestState = state
+                }
                 let chordPressed = state.buttons.contains([.leftShoulder, .rightShoulder, .start])
                 if chordPressed && !overlayChordHeld {
                     overlayChordHeld = true
@@ -603,17 +631,17 @@ public final class UnifiedInputHub: InputEventSource, @unchecked Sendable {
     }
 
     private nonisolated func emitGamepadState(_ state: GamepadInputState) {
-        let handlers = stateLock.withLock { Array($0.gamepadHandlers.values) }
+        let handlers = stateLock.withLock { $0.cachedGamepadHandlers }
         for handler in handlers { handler(state) }
     }
 
     private nonisolated func emitMouseEvent(_ event: MouseInputEvent) {
-        let handlers = stateLock.withLock { Array($0.mouseHandlers.values) }
+        let handlers = stateLock.withLock { $0.cachedMouseHandlers }
         for handler in handlers { handler(event) }
     }
 
     private nonisolated func emitKeyboardEvent(_ event: KeyboardInputEvent) {
-        let handlers = stateLock.withLock { Array($0.keyboardHandlers.values) }
+        let handlers = stateLock.withLock { $0.cachedKeyboardHandlers }
         for handler in handlers { handler(event) }
     }
 }

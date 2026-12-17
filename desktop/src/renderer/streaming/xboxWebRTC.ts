@@ -1,5 +1,12 @@
 import { triggerDualRumble } from '../hooks/useGamepadNav';
 import type { LiveStreamMetrics } from './gfnWebRTC';
+import {
+  decodeXboxVibration,
+  encodeXboxGamepadReport,
+  extractGamepadInput,
+  XBOX_GAMEPAD_BUTTON_MAP,
+  type BinaryGamepadInput
+} from './inputCodecs';
 
 export class XboxWebRTCSession {
   private pc: RTCPeerConnection | null = null;
@@ -7,6 +14,7 @@ export class XboxWebRTCSession {
   private inputTimer: number | null = null;
   private controlCh: RTCDataChannel | null = null;
   private inputCh: RTCDataChannel | null = null;
+  private readonly inputScratch = new Uint8Array(38);
   private disposed = false;
   private seq = 1;
 
@@ -53,54 +61,44 @@ export class XboxWebRTCSession {
       }
     };
 
-    inputCh.onmessage = async (ev) => {
-      if (!(ev.data instanceof ArrayBuffer) || !window.prism) return;
-      try {
-        const { command } = await window.prism.rpc<{
-          command: { leftMotor: number; rightMotor: number; durationSeconds: number } | null;
-        }>('xbox_decode_vibration', { bytes: Array.from(new Uint8Array(ev.data)) });
-        if (command) {
-          triggerDualRumble(command.leftMotor, command.rightMotor, command.durationSeconds * 1000);
-        }
-      } catch {
-        // Ignore non-vibration packets
+    inputCh.onmessage = (ev) => {
+      if (!(ev.data instanceof ArrayBuffer)) return;
+      const command = decodeXboxVibration(new Uint8Array(ev.data));
+      if (command) {
+        triggerDualRumble(command.durationSeconds * 1000, command.rightMotor, command.leftMotor);
       }
     };
 
+    let lastState: BinaryGamepadInput | null = null;
+    let lastSentMs = 0;
     this.inputTimer = window.setInterval(() => {
-      if (this.disposed || inputCh.readyState !== 'open' || !window.prism) return;
+      if (this.disposed || inputCh.readyState !== 'open') return;
       const pads = navigator.getGamepads?.() ?? [];
-      const pad = Array.from(pads).find((p): p is Gamepad => Boolean(p && p.connected));
-      if (!pad) return;
-      let buttons = 0;
-      const map: [number, number][] = [
-        [0, 0x1000], [1, 0x2000], [2, 0x4000], [3, 0x8000],
-        [4, 0x0100], [5, 0x0200], [8, 0x0020], [9, 0x0010],
-        [10, 0x0040], [11, 0x0080], [12, 0x0001], [13, 0x0002],
-        [14, 0x0004], [15, 0x0008], [16, 0x0400]
-      ];
-      for (const [idx, bit] of map) {
-        if (pad.buttons[idx]?.pressed) buttons |= bit;
+      let pad: Gamepad | undefined;
+      for (let i = 0; i < pads.length; i++) {
+        const candidate = pads[i];
+        if (candidate && candidate.connected) {
+          pad = candidate;
+          break;
+        }
       }
+      if (!pad) return;
+      const state = extractGamepadInput(pad, XBOX_GAMEPAD_BUTTON_MAP);
+      const now = performance.now();
+      const changed =
+        !lastState ||
+        lastState.buttons !== state.buttons ||
+        lastState.leftTrigger !== state.leftTrigger ||
+        lastState.rightTrigger !== state.rightTrigger ||
+        lastState.leftStickX !== state.leftStickX ||
+        lastState.leftStickY !== state.leftStickY ||
+        lastState.rightStickX !== state.rightStickX ||
+        lastState.rightStickY !== state.rightStickY;
+      if (!changed && now - lastSentMs < 100) return;
+      lastState = state;
+      lastSentMs = now;
       this.seq += 1;
-      void window.prism
-        .rpc<{ bytes: number[] }>('xbox_encode_gamepad', {
-          sequence: this.seq,
-          timestampMs: performance.now(),
-          state: {
-            controllerIndex: 0,
-            buttons,
-            leftTrigger: pad.buttons[6]?.value ?? 0,
-            rightTrigger: pad.buttons[7]?.value ?? 0,
-            leftStickX: pad.axes[0] ?? 0,
-            leftStickY: pad.axes[1] ?? 0,
-            rightStickX: pad.axes[2] ?? 0,
-            rightStickY: pad.axes[3] ?? 0
-          }
-        })
-        .then(({ bytes }) => {
-          if (inputCh.readyState === 'open') inputCh.send(new Uint8Array(bytes));
-        });
+      inputCh.send(encodeXboxGamepadReport(state, this.seq, now, this.inputScratch));
     }, 16);
 
     pc.ontrack = (ev) => {

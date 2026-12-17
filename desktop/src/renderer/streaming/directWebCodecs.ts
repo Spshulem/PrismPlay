@@ -23,7 +23,7 @@ export class DirectWebCodecsSession {
       return;
     }
 
-    const ctx = this.canvas.getContext('2d');
+    const ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true });
     let firstFrameDelivered = false;
     let windowStart = performance.now();
     let renderedInWindow = 0;
@@ -81,6 +81,7 @@ export class DirectWebCodecsSession {
       const bytes = new Uint8Array(ev.data);
       const isKey = this.isKeyframe(bytes);
       if (this.frameCounter === 0 && !isKey) return;
+      if (!isKey && this.decoder.decodeQueueSize > 2) return;
       this.frameCounter += 1;
       this.tsUs += 8333;
       try {
@@ -98,13 +99,23 @@ export class DirectWebCodecsSession {
   }
 
   private isKeyframe(data: Uint8Array): boolean {
-    for (let i = 0; i + 4 < data.length; i++) {
-      if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
-        const hdr = data[i + 3];
-        if (this.codec === 'h264' && (hdr & 0x1f) === 5) return true;
-        if (this.codec === 'hevc') {
-          const naluType = (hdr >> 1) & 0x3f;
-          if (naluType >= 16 && naluType <= 21) return true;
+    const limit = Math.min(data.length, 512);
+    for (let i = 0; i + 3 < limit; i++) {
+      if (data[i] === 0 && data[i + 1] === 0) {
+        let hdr = -1;
+        if (data[i + 2] === 1) {
+          hdr = data[i + 3];
+          i += 3;
+        } else if (data[i + 2] === 0 && i + 4 < limit && data[i + 3] === 1) {
+          hdr = data[i + 4];
+          i += 4;
+        }
+        if (hdr >= 0) {
+          if (this.codec === 'h264' && (hdr & 0x1f) === 5) return true;
+          if (this.codec === 'hevc') {
+            const naluType = (hdr >> 1) & 0x3f;
+            if (naluType >= 16 && naluType <= 21) return true;
+          }
         }
       }
     }
