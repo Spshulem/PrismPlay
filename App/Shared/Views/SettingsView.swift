@@ -102,6 +102,15 @@ public struct SettingsView: View {
             .buttonStyle(.plain)
             #endif
 
+            #if !os(tvOS)
+            externalLinkRow(
+                title: "Rate \(AppBrandInfo.appName) on the App Store",
+                subtitle: "Leave a review to help others find the app",
+                systemImage: "star.bubble",
+                destination: AppBrandInfo.appStoreWriteReviewURL
+            )
+            #endif
+
             externalLinkRow(
                 title: "Source Code on GitHub",
                 subtitle: AppBrandInfo.repositoryDisplayPath,

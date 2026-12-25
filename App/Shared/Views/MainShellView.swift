@@ -1,4 +1,7 @@
 import PrismCore
+#if !os(tvOS)
+import StoreKit
+#endif
 import SwiftUI
 
 private enum CompactNavTab: Hashable {
@@ -11,6 +14,9 @@ private enum CompactNavTab: Hashable {
 public struct MainShellView: View {
     @Bindable var model: AppViewModel
     @Environment(\.displayScale) private var displayScale
+    #if !os(tvOS)
+    @Environment(\.requestReview) private var requestReview
+    #endif
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -101,6 +107,17 @@ public struct MainShellView: View {
         #else
         .onChange(of: model.fullScreenPortalProviderID) { _, newValue in
             columnVisibility = (newValue != nil) ? .detailOnly : .automatic
+        }
+        #endif
+        #if !os(tvOS)
+        .onChange(of: model.pendingReviewRequestID) { _, newValue in
+            guard newValue != nil else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(1200))
+                if model.consumePendingReviewRequest() {
+                    requestReview()
+                }
+            }
         }
         #endif
     }

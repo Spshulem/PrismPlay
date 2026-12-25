@@ -187,6 +187,60 @@ struct PrismCoreTests {
         let roundTripped = try JSONDecoder().decode(PrismSyncBundle.self, from: data)
         #expect(roundTripped == bundle)
     }
+
+    @Test("ReviewPromptTracker prompts only after first qualifying real playing session")
+    @MainActor
+    func reviewPromptTrackerLifecycle() throws {
+        let suite = "prismplay.review.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let tracker = ReviewPromptTracker(defaults: defaults, minimumPlaybackSeconds: 30)
+        let liveMetrics = StreamMetrics(fps: 60, targetFPS: 60, width: 1920, height: 1080)
+        let zeroMetrics = StreamMetrics(fps: 0, targetFPS: 60, width: 0, height: 0)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        // 1. Self-test sessions never count or trigger a review prompt.
+        tracker.beginSession(isSelfTest: true)
+        tracker.recordLiveFrameIfNeeded(metrics: liveMetrics, hasError: false, now: t0)
+        #expect(tracker.endSession(hadError: false, now: t0.addingTimeInterval(60)) == false)
+        #expect(tracker.successfulSessionCount == 0)
+
+        // 2. Sessions with no decoded live frames never trigger.
+        tracker.beginSession(isSelfTest: false)
+        tracker.recordLiveFrameIfNeeded(metrics: zeroMetrics, hasError: false, now: t0)
+        #expect(tracker.endSession(hadError: false, now: t0.addingTimeInterval(60)) == false)
+        #expect(tracker.successfulSessionCount == 0)
+
+        // 3. Sessions ending with an error never trigger.
+        tracker.beginSession(isSelfTest: false)
+        tracker.recordLiveFrameIfNeeded(metrics: liveMetrics, hasError: false, now: t0)
+        #expect(tracker.endSession(hadError: true, now: t0.addingTimeInterval(60)) == false)
+        #expect(tracker.successfulSessionCount == 0)
+
+        // 4. Short sessions under the 30-second threshold never trigger.
+        tracker.beginSession(isSelfTest: false)
+        tracker.recordLiveFrameIfNeeded(metrics: liveMetrics, hasError: false, now: t0)
+        #expect(tracker.endSession(hadError: false, now: t0.addingTimeInterval(15)) == false)
+        #expect(tracker.successfulSessionCount == 0)
+
+        // 5. First qualifying session (>= 30s live playback, no error) prompts once, then stops prompting.
+        tracker.beginSession(isSelfTest: false)
+        tracker.recordLiveFrameIfNeeded(metrics: liveMetrics, hasError: false, now: t0)
+        #expect(tracker.endSession(hadError: false, now: t0.addingTimeInterval(35)) == true)
+        #expect(tracker.successfulSessionCount == 1)
+        #expect(tracker.hasPrompted == false)
+
+        tracker.markPrompted()
+        #expect(tracker.hasPrompted == true)
+
+        let reloadedTracker = ReviewPromptTracker(defaults: defaults, minimumPlaybackSeconds: 30)
+        reloadedTracker.beginSession(isSelfTest: false)
+        reloadedTracker.recordLiveFrameIfNeeded(metrics: liveMetrics, hasError: false, now: t0.addingTimeInterval(100))
+        #expect(reloadedTracker.endSession(hadError: false, now: t0.addingTimeInterval(145)) == false)
+        #expect(reloadedTracker.successfulSessionCount == 2)
+        #expect(reloadedTracker.hasPrompted == true)
+    }
 }
 
 private final class MockProvider: StreamingProvider, @unchecked Sendable {

@@ -45,6 +45,63 @@ public enum ProviderWebPortalConfig {
             []
         }
     }
+
+    /// Blocks navigation to external game storefronts, checkout flows, and subscription purchase pages
+    /// inside the embedded streaming portal while keeping OAuth sign-in and streaming pages allowed.
+    public static func isBlockedExternalPurchaseURL(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        let pathLower = url.path.lowercased()
+        let allowedAuthKeywords = ["/oauth", "/authorize", "/signin", "/login", "/ap/signin", "/logout"]
+        if allowedAuthKeywords.contains(where: { pathLower.contains($0) }) {
+            return false
+        }
+        let allowedAuthHosts = [
+            "login.nvidia.com",
+            "accounts.google.com",
+            "login.microsoftonline.com",
+            "login.live.com",
+            "account.live.com",
+            "appleid.apple.com",
+            "id.sonyentertainmentnetwork.com",
+            "ca.account.sony.com",
+        ]
+        if allowedAuthHosts.contains(host) {
+            return false
+        }
+
+        let blockedHosts = [
+            "store.steampowered.com",
+            "store.epicgames.com",
+            "store.playstation.com",
+            "checkout.shopify.com",
+            "checkout.stripe.com",
+            "buy.stripe.com",
+            "paypal.com",
+            "www.paypal.com",
+            "store.ubi.com",
+        ]
+        if blockedHosts.contains(host) {
+            return true
+        }
+
+        let blockedSegments: Set<String> = [
+            "checkout",
+            "billing",
+            "subscribe",
+            "subscription",
+            "memberships",
+            "membership",
+            "pricing",
+            "cart",
+            "purchase",
+            "buy",
+            "upgrade",
+            "payment",
+            "plans",
+        ]
+        let segments = Set(url.pathComponents.map { $0.lowercased() })
+        return !segments.isDisjoint(with: blockedSegments)
+    }
 }
 
 #if os(tvOS)
@@ -96,6 +153,7 @@ public struct ProviderWebPortalView: View {
     @State private var interceptNativeLaunch = PortalWebViewPool.shared.interceptEnabled(for: .geforceNow)
     @State private var activePopupWebView: WKWebView?
     @State private var fullScreenControlsExpanded = false
+    @State private var blockedPurchaseMessage: String?
 
     public enum PortalCommand: Equatable {
         case goBack
@@ -127,6 +185,23 @@ public struct ProviderWebPortalView: View {
                             .progressViewStyle(.linear)
                     }
                 }
+                if let blockedPurchaseMessage {
+                    HStack(spacing: 10) {
+                        Image(systemName: "hand.raised.fill")
+                            .foregroundStyle(.orange)
+                        Text(blockedPurchaseMessage)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Button("Dismiss") {
+                            self.blockedPurchaseMessage = nil
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.thinMaterial)
+                }
                 PortalWebViewRepresentable(
                     url: portalURL,
                     providerID: providerID,
@@ -151,6 +226,9 @@ public struct ProviderWebPortalView: View {
                     },
                     onPopupChanged: { popup in
                         activePopupWebView = popup
+                    },
+                    onBlockedExternalPurchase: {
+                        blockedPurchaseMessage = "PrismPlay is a streaming client only and does not process or link to external purchases or subscriptions."
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -449,6 +527,7 @@ private struct PortalWebViewRepresentable: NSViewRepresentable {
     let onNativeLaunchIntercepted: @MainActor (String, String) -> Void
     let onAuthTokenCaptured: @MainActor (String) -> Void
     let onPopupChanged: @MainActor (WKWebView?) -> Void
+    let onBlockedExternalPurchase: @MainActor () -> Void
 
     func makeNSView(context: Context) -> NSView {
         let host = NSView(frame: .zero)
@@ -470,7 +549,8 @@ private struct PortalWebViewRepresentable: NSViewRepresentable {
             onStateChange: onStateChange,
             onNativeLaunchIntercepted: onNativeLaunchIntercepted,
             onAuthTokenCaptured: onAuthTokenCaptured,
-            onPopupChanged: onPopupChanged
+            onPopupChanged: onPopupChanged,
+            onBlockedExternalPurchase: onBlockedExternalPurchase
         )
         attachPooledWebView(entry.webView, to: host)
         entry.coordinator.sync(
@@ -521,6 +601,7 @@ private struct PortalWebViewRepresentable: UIViewRepresentable {
     let onNativeLaunchIntercepted: @MainActor (String, String) -> Void
     let onAuthTokenCaptured: @MainActor (String) -> Void
     let onPopupChanged: @MainActor (WKWebView?) -> Void
+    let onBlockedExternalPurchase: @MainActor () -> Void
 
     func makeUIView(context: Context) -> UIView {
         let host = UIView(frame: .zero)
@@ -543,7 +624,8 @@ private struct PortalWebViewRepresentable: UIViewRepresentable {
             onStateChange: onStateChange,
             onNativeLaunchIntercepted: onNativeLaunchIntercepted,
             onAuthTokenCaptured: onAuthTokenCaptured,
-            onPopupChanged: onPopupChanged
+            onPopupChanged: onPopupChanged,
+            onBlockedExternalPurchase: onBlockedExternalPurchase
         )
         attachPooledWebView(entry.webView, to: host)
         entry.coordinator.sync(
@@ -601,6 +683,7 @@ private final class PortalWebCoordinator: NSObject, WKNavigationDelegate, WKUIDe
     private var onNativeLaunchIntercepted: (@MainActor (String, String) -> Void)?
     private var onAuthTokenCaptured: (@MainActor (String) -> Void)?
     private var onPopupChanged: (@MainActor (WKWebView?) -> Void)?
+    private var onBlockedExternalPurchase: (@MainActor () -> Void)?
 
     init(
         providerID: ProviderID,
@@ -616,12 +699,14 @@ private final class PortalWebCoordinator: NSObject, WKNavigationDelegate, WKUIDe
         onStateChange: @escaping @MainActor (Bool, Bool, Bool, String) -> Void,
         onNativeLaunchIntercepted: @escaping @MainActor (String, String) -> Void,
         onAuthTokenCaptured: @escaping @MainActor (String) -> Void,
-        onPopupChanged: @escaping @MainActor (WKWebView?) -> Void
+        onPopupChanged: @escaping @MainActor (WKWebView?) -> Void,
+        onBlockedExternalPurchase: @escaping @MainActor () -> Void
     ) {
         self.onStateChange = onStateChange
         self.onNativeLaunchIntercepted = onNativeLaunchIntercepted
         self.onAuthTokenCaptured = onAuthTokenCaptured
         self.onPopupChanged = onPopupChanged
+        self.onBlockedExternalPurchase = onBlockedExternalPurchase
     }
 
     func makeWebView() -> WKWebView {
@@ -735,6 +820,21 @@ private final class PortalWebCoordinator: NSObject, WKNavigationDelegate, WKUIDe
         {
             onAuthTokenCaptured?(jwt)
         }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        if let url = navigationAction.request.url,
+           ProviderWebPortalConfig.isBlockedExternalPurchaseURL(url)
+        {
+            onBlockedExternalPurchase?()
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

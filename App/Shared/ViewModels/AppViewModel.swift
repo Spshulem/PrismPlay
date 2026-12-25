@@ -94,6 +94,9 @@ public final class AppViewModel {
     public var isShowingTVPairingSheet = false
     public var isShowingPhoneToTVSheet = false
     public var activePhoneToTVTarget: TVPairingTarget?
+    public var pendingReviewRequestID: UUID?
+
+    private let reviewTracker = ReviewPromptTracker()
 
     private let qualityDefaultsKey = "prismplay.qualityConfig.v2"
     private let qualityOverridesKey = "prismplay.qualityOverrides.v1"
@@ -217,7 +220,14 @@ public final class AppViewModel {
         renderer?.configure(quality: qualityConfig)
         renderer?.setMetricsHandler { [weak self] metrics in
             Task { @MainActor [weak self] in
-                self?.liveMetrics = metrics
+                guard let self else { return }
+                self.liveMetrics = metrics
+                if self.isPresentingStream && !self.isSelfTestActive {
+                    self.reviewTracker.recordLiveFrameIfNeeded(
+                        metrics: metrics,
+                        hasError: self.streamErrorMessage != nil
+                    )
+                }
             }
         }
         if let favData = UserDefaults.standard.data(forKey: favoritesDefaultsKey),
@@ -998,6 +1008,7 @@ public final class AppViewModel {
         activeStreamProviderID = providerID
         activeStreamItem = item
         isSelfTestActive = false
+        reviewTracker.beginSession(isSelfTest: false)
         recordRecent(item)
 
         let sessionQuality = effectiveQuality(for: providerID)
@@ -1088,6 +1099,7 @@ public final class AppViewModel {
         awakeAssertion.acquire()
         lastErrorMessage = nil
         isSelfTestActive = true
+        reviewTracker.beginSession(isSelfTest: true)
         renderer.configure(quality: qualityConfig)
         renderer.setSelfTestEnabled(true)
         isPresentingStream = true
@@ -1099,6 +1111,7 @@ public final class AppViewModel {
     }
 
     public func stopActiveStream(putPlayStationInRestMode: Bool = false) async {
+        let hadStreamError = (streamErrorMessage != nil)
         streamStartTask?.cancel()
         streamStartTask = nil
         inputHub.setPointerLocked(false)
@@ -1121,6 +1134,24 @@ public final class AppViewModel {
         activeStreamItem = nil
         isPresentingStream = false
         showVirtualGamepad = false
+        let shouldPromptForReview = reviewTracker.endSession(hadError: hadStreamError)
+        #if !os(tvOS)
+        if shouldPromptForReview, pendingReviewRequestID == nil {
+            pendingReviewRequestID = UUID()
+        }
+        #else
+        _ = shouldPromptForReview
+        #endif
+    }
+
+    public func consumePendingReviewRequest() -> Bool {
+        guard pendingReviewRequestID != nil,
+              !isPresentingStream,
+              lastErrorMessage == nil
+        else { return false }
+        pendingReviewRequestID = nil
+        reviewTracker.markPrompted()
+        return true
     }
 
     public func triggerHapticTest() {

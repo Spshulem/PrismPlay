@@ -15,6 +15,9 @@ public struct HomeHubView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                if !hasConnectedService {
+                    demoModeCard
+                }
                 if !model.visibleRecentItems.isEmpty {
                     recentsSection
                 }
@@ -49,6 +52,63 @@ public struct HomeHubView: View {
         }
         #endif
         .navigationTitle("PrismPlay")
+    }
+
+    private var hasConnectedService: Bool {
+        model.visibleProviders.contains { provider in
+            provider.authState.isSignedIn
+                || ((provider as? any HostManagementCapability)?.knownHosts.contains(where: \.isPaired) ?? false)
+        }
+    }
+
+    private var demoModeCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles.tv.fill")
+                    .font(.title2)
+                    .foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Interactive Demo Mode")
+                        .font(.headline)
+                    Text("No account required to explore PrismPlay.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Text("Launch the local interactive demo to test live 120Hz 10-bit HDR Metal rendering, telemetry HUD, controller input, and spatial cinema controls.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    demoModeButtons
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    demoModeButtons
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .prismGlassCard(cornerRadius: 18)
+    }
+
+    @ViewBuilder
+    private var demoModeButtons: some View {
+        Button {
+            model.startSelfTest()
+        } label: {
+            Label("Launch Interactive Demo", systemImage: "play.fill")
+        }
+        .prismProminentGlassButton()
+
+        Button {
+            model.selectedTab = .videoLab
+        } label: {
+            Label("Open Video & Input Lab", systemImage: "slider.horizontal.3")
+        }
+        .prismSecondaryGlassButton()
     }
 
     private var sortedProviders: [any StreamingProvider] {
